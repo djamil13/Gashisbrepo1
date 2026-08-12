@@ -1,0 +1,27 @@
+# Core
+scikit-learn
+xgboost
+imbalanced-learn
+scipy
+statsmodels
+pandas
+numpy
+matplotlib
+seaborn
+pyyaml
+Pillow
+tqdm
+pytest
+
+# Deep Learning (PyTorch)
+# IMPORTANT: For Windows with AMD GPU, install torch-directml to utilize the GPU.
+# pip install torch-directml
+# Alternatively, for NVIDIA: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+# For Linux AMD (ROCm): pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm5.6
+torch
+torchvision
+torch-directml  # AMD GPU support on Windows
+
+# Interpretability & Preprocessing
+grad-cam
+staintools

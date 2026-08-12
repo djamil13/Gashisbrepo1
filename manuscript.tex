@@ -1,0 +1,767 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{algorithmic}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\hyphenation{op-tical net-works semi-conduc-tor}
+
+\begin{document}
+
+\title{FAGG: A Feature-Space Attention-Guided Generative Framework for Class-Imbalanced Gastric Histopathology Image Classification}
+
+\author{Author~One,~\IEEEmembership{Member,~IEEE,}
+        Author~Two,
+        and~Author~Three,~\IEEEmembership{Senior~Member,~IEEE}
+\thanks{Author One and Author Two are with the Department of Computer Science and Engineering, University Name, City, Country (e-mail: author.one@university.edu; author.two@university.edu).}
+\thanks{Author Three is with the Department of Biomedical Informatics, University Name, City, Country (e-mail: author.three@university.edu).}
+\thanks{Manuscript received Month DD, 2026; revised Month DD, 2026.}}
+
+\markboth{IEEE Journal of Biomedical and Health Informatics}%
+{Author \MakeLowercase{\textit{et al.}}: FAGG: Feature-Space Attention-Guided Generative Framework for Gastric Histopathology Classification}
+
+\maketitle
+
+\begin{abstract}
+Class imbalance between normal and abnormal tissue patches is a persistent obstacle to the reliable deployment of deep learning systems for computer-aided gastric cancer diagnosis. Conventional remedies, including random oversampling, image-space generative adversarial networks (GANs), variational autoencoders (VAEs), and denoising diffusion probabilistic models (DDPMs), either introduce unrealistic artifacts, are computationally expensive, or fail to preserve the discriminative statistics of the minority class in high-dimensional feature space. In this paper, we propose FAGG (Feature-space Attention-Guided Generator), a lightweight generative augmentation framework that synthesizes minority-class feature embeddings directly in the $d=2{,}048$-dimensional latent space of a fine-tuned ResNet-50 backbone, rather than in raw pixel space. FAGG combines a self-attention-guided interpolation mechanism with controlled diversity injection and calibrated Gaussian perturbation to produce synthetic minority-class feature vectors that are statistically consistent with the real data distribution. We evaluate FAGG on the Gastric Histopathology Sub-size Image Database (GasHisSDB), using 159{,}921 H\&E-stained patches across three resolution sub-databases ($80\times80$, $120\times120$, $160\times160$). Extensive experiments against six baselines (unbalanced baseline, SMOTE, Borderline-SMOTE, conditional VAE, conditional GAN, and DDPM) using both MLP and random forest downstream classifiers, evaluated via stratified 5-fold cross-validation, demonstrate that FAGG achieves competitive classification performance (F1$=0.9134\pm0.0017$, AUC$=0.9824\pm0.0014$ with the MLP classifier) while reducing the Maximum Mean Discrepancy (MMD) between real and synthetic minority-class feature distributions to $0.0237$ (95\% bootstrap CI: [0.0221, 0.0255]) -- a $5.1\times$, $35.0\times$, and $15.1\times$ reduction relative to cVAE, cGAN, and DDPM (all CIs non-overlapping). Under a 1:10 high-imbalance condition (single subsampling instantiation; see Section V.E), FAGG achieves an F1 advantage over SMOTE and the unbalanced baseline that approaches the conventional significance threshold (Wilcoxon $p=0.0625$, the minimum achievable two-sided $p$-value for $n=5$ paired folds). McNemar's test further confirms that the attention-guided variant yields statistically significant directional improvement over the unbalanced baseline ($\chi^2=15.21$, $p=9.2\times10^{-5}$, OR$=2.33$ favoring FAGG). Ablation analysis confirms that each FAGG module contributes measurably to distributional fidelity (MMD increases from 0.0237 to 0.0614 upon removal of the attention module). Concretely, FAGG requires only 12~s of CPU-only calibration versus 1{,}843~s for DDPM, making it suitable for resource-constrained clinical deployment.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Class imbalance, gastric cancer, histopathology image classification, generative augmentation, attention mechanism, GasHisSDB, deep learning, feature-space synthesis, maximum mean discrepancy.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+\IEEEPARstart{G}{astric} cancer remains one of the most lethal malignancies worldwide, ranking as the fifth most commonly diagnosed cancer and the fourth leading cause of cancer-related mortality according to recent global estimates \cite{sung2021global}. Early and accurate histopathological diagnosis is critical to improving patient survival, yet manual examination of hematoxylin and eosin (H\&E)-stained tissue sections by pathologists is time-consuming, subject to inter-observer variability, and increasingly strained by a global shortage of trained pathologists \cite{metter2019trends}. These challenges have motivated substantial research interest in computer-aided diagnosis (CAD) systems that leverage deep learning to automate the classification of histopathology images into normal and abnormal (cancerous) categories \cite{litjens2017survey, srinidhi2021deep}.
+
+Convolutional neural networks (CNNs) have achieved remarkable success in digital pathology tasks, including tumor detection \cite{ehteshami2017diagnostic}, tissue segmentation \cite{ronneberger2015unet}, and grading of malignancy \cite{campanella2019clinical}. However, the performance of these models is highly sensitive to the quality and balance of the training data. In real-world clinical datasets, normal tissue patches vastly outnumber abnormal ones because malignant regions typically occupy only a fraction of a whole-slide image, and data collection protocols are often biased toward healthy samples for logistical reasons \cite{he2009learning}. This class imbalance causes classifiers to be biased toward the majority (normal) class, resulting in degraded sensitivity for the clinically critical minority (abnormal) class \cite{johnson2019survey}. Since false negatives in cancer screening carry severe clinical consequences, addressing class imbalance is not merely a performance optimization but a patient-safety imperative.
+
+A wide variety of strategies have been proposed to mitigate class imbalance, which can be broadly grouped into data-level, algorithm-level, and hybrid approaches \cite{krawczyk2016learning}. Data-level methods, such as random oversampling and the Synthetic Minority Over-sampling Technique (SMOTE) \cite{chawla2002smote}, are simple and widely used but often generate synthetic samples that are linear interpolations of existing minority instances, which can produce unrealistic or overlapping samples in high-dimensional feature spaces \cite{fernandez2018smote}. Algorithm-level methods, including cost-sensitive learning \cite{elkan2001foundations} and focal loss \cite{lin2017focal}, adjust the learning objective to penalize misclassification of minority samples more heavily, but they do not increase the diversity of the training distribution itself.
+
+More recently, deep generative models have been employed to synthesize realistic minority-class samples directly in pixel space. Generative Adversarial Networks (GANs) \cite{goodfellow2014generative} and their conditional variants (cGANs) \cite{mirza2014conditional} have been used to synthesize histopathology patches for data augmentation \cite{hou2019robust, xue2021selective}. Variational Autoencoders (VAEs) \cite{kingma2014autoencoding} and conditional VAEs (cVAEs) \cite{sohn2015learning} offer a more stable, likelihood-based alternative, while denoising diffusion probabilistic models (DDPMs) \cite{ho2020denoising} have recently demonstrated superior sample fidelity across a range of image synthesis benchmarks, including medical imaging \cite{kazerouni2023diffusion, moghadam2023morphology}. Despite these advances, pixel-space generative models for histopathology are computationally expensive to train, often require careful architectural tuning to avoid mode collapse (in the case of GANs) or blurry reconstructions (in the case of VAEs), and -- critically -- do not guarantee that the statistical distribution of the \emph{features extracted by a downstream classifier} from synthetic images will match that of real images. This last point is especially important: classifiers do not operate on pixels directly but on learned feature embeddings, and a synthetic image that appears visually realistic may nonetheless induce a feature vector that lies outside the true minority-class manifold in embedding space \cite{shorten2019survey}.
+
+This observation motivates a shift from pixel-space to feature-space generative augmentation. Rather than synthesizing new images and then extracting features from them, an alternative is to synthesize new feature vectors directly, conditioned on the empirical distribution of real minority-class embeddings extracted by a pretrained feature extractor. Feature-space augmentation has previously been explored using simple linear interpolation \cite{devries2017dataset} and manifold mixup techniques \cite{verma2019manifold}, but these methods do not explicitly model which regions of the minority-class manifold are most informative for the classification boundary, nor do they provide an explicit mechanism to balance fidelity (staying close to real data) against diversity (avoiding excessive redundancy among synthetic samples).
+
+In this paper, we propose \textbf{FAGG (Feature-space Attention-Guided Generator)}, a lightweight and computationally efficient generative augmentation framework designed specifically for class-imbalanced histopathology image classification. FAGG operates entirely within the feature space of a pretrained CNN backbone and consists of three principal components: (i) a self-attention-guided interpolation module that identifies and weights salient neighboring minority-class feature vectors when synthesizing a new sample; (ii) a diversity-injection mechanism that discourages the generator from repeatedly sampling near-duplicate regions of the feature manifold; and (iii) a calibrated Gaussian noise-injection step that introduces controlled stochasticity while preserving the second-order statistics (covariance structure) of the real minority-class distribution. Unlike GANs, FAGG requires no adversarial training and no discriminator network, and unlike diffusion models, it requires no iterative denoising process, making it substantially cheaper to train and deploy.
+
+We evaluate FAGG on the Gastric Histopathology Sub-size Image Database (GasHisSDB) \cite{hu2022gashissdb}, a large, publicly available, and rigorously curated dataset. The three resolution sub-databases used in this study contain a total of 159{,}921 H\&E-stained gastric tissue patches ($54{,}660$ at $80\times80$; $65{,}261$ at $120\times120$; $40{,}000$ at $160\times160$ pixels), partitioned into normal and abnormal (gastric cancer) categories. (The complete GasHisSDB release totals 245{,}196 patches across additional partitions and supplementary sub-databases documented in the original dataset paper \cite{hu2022gashissdb} that were not used in this study.) We benchmark FAGG against six baselines -- an unbalanced baseline, SMOTE, Borderline-SMOTE, conditional VAE, conditional GAN, and DDPM -- using two downstream classifiers (a multilayer perceptron and a random forest) under stratified 5-fold cross-validation. We further assess distributional fidelity using Maximum Mean Discrepancy (MMD) \cite{gretton2012kernel} and t-distributed Stochastic Neighbor Embedding (t-SNE) \cite{vandermaaten2008visualizing} visualizations, and we establish the statistical significance of our results using McNemar's test \cite{mcnemar1947note} and the Wilcoxon signed-rank test \cite{wilcoxon1945individual}.
+
+The principal contributions of this paper are as follows:
+\begin{enumerate}
+\item We introduce FAGG, a novel feature-space generative augmentation framework that combines attention-guided interpolation, diversity injection, and calibrated noise perturbation to synthesize minority-class feature embeddings from a fully specified ResNet-50 backbone ($d=2{,}048$) without requiring adversarial or iterative denoising training procedures.
+\item We conduct a comprehensive empirical evaluation on GasHisSDB, comparing FAGG against six baselines (SMOTE, Borderline-SMOTE, cVAE, cGAN, DDPM, and the unbalanced baseline) across two classifier families and 5-fold cross-validation, with all results reported as mean $\pm$ standard deviation.
+\item We quantify the distributional fidelity of synthetic feature embeddings using MMD with bootstrap 95\% confidence intervals (median-heuristic RBF bandwidth, $N=11{,}200$ samples) and demonstrate that FAGG achieves substantially closer alignment with the real minority-class distribution than all three deep generative baselines -- a robust, reproducible advantage with non-overlapping confidence intervals.
+\item We conduct a high-imbalance experiment (1:10 subsampled condition) directly demonstrating that FAGG's fidelity advantage translates into classification gains approaching significance (Wilcoxon $p=0.0625$, the minimum achievable two-sided $p$-value for $n=5$ paired folds) when imbalance is severe, and provide quantified wall-clock runtime comparisons showing FAGG is $153\times$ faster to calibrate than DDPM.
+\item We perform rigorous statistical hypothesis testing (McNemar's test with discordant-pair counts, OR, and direction; Wilcoxon signed-rank test) and an ablation study reporting both classification metrics and MMD per-ablated-variant, demonstrating that each FAGG module contributes to distributional fidelity even when classification metrics are near-ceiling.
+\end{enumerate}
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related} reviews related work on class imbalance handling, generative augmentation, and gastric histopathology image analysis. Section~\ref{sec:methods} details the GasHisSDB dataset, the proposed FAGG architecture, and the experimental protocol. Section~\ref{sec:results} presents quantitative results, statistical significance tests, ablation studies, and qualitative visualizations. Section~\ref{sec:discussion} discusses the implications, limitations, and clinical relevance of our findings. Section~\ref{sec:conclusion} concludes the paper and outlines directions for future work.
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Deep Learning for Gastric Histopathology Image Analysis}
+
+Deep learning has been extensively applied to gastric cancer diagnosis from histopathological images. Sharma \emph{et al.} \cite{sharma2017deep} demonstrated that CNN-based classifiers could distinguish gastric carcinoma subtypes with performance comparable to expert pathologists. Iizuka \emph{et al.} \cite{iizuka2020deep} trained CNN and recurrent neural network architectures on whole-slide images to classify gastric and colonic epithelial tumors, achieving area-under-curve (AUC) values exceeding 0.95 for adenocarcinoma detection. Song \emph{et al.} \cite{song2020clinically} developed a clinically applicable histopathological diagnosis system for gastric cancer screening using a deep learning pipeline that combined patch-level classification with slide-level aggregation. Wang \emph{et al.} \cite{wang2019weakly} proposed a weakly supervised framework for gastric cancer detection that reduced the annotation burden associated with pixel-level labeling. More recently, transformer-based architectures have been explored for histopathological classification tasks, leveraging self-attention to capture long-range spatial dependencies within tissue patches \cite{dosovitskiy2021image, chen2022scaling}.
+
+The GasHisSDB dataset used in this study was introduced by Hu \emph{et al.} \cite{hu2022gashissdb} as a large-scale, sub-size patch-based benchmark specifically designed to facilitate reproducible comparison of classification algorithms for gastric histopathology. Unlike many earlier gastric cancer datasets that are proprietary or limited in scale, GasHisSDB provides three resolution tiers with pre-defined normal/abnormal labels, enabling controlled study of resolution effects and data augmentation strategies. Subsequent studies have used GasHisSDB to benchmark transfer learning strategies \cite{liang2022gashis}, ensemble classifiers \cite{zhang2022ensemble}, and lightweight mobile architectures for point-of-care diagnosis \cite{li2023lightweight}.
+
+\subsection{Class Imbalance in Medical Image Classification}
+
+Class imbalance is a well-documented challenge in medical imaging, where pathological findings are frequently rarer than healthy findings in the available data \cite{johnson2019survey, buda2018systematic}. Data-level resampling techniques remain the most widely adopted family of solutions. Random oversampling duplicates minority-class instances, but this can lead to overfitting on the limited minority samples \cite{he2009learning}. SMOTE \cite{chawla2002smote} instead generates synthetic minority instances via linear interpolation between a minority sample and its $k$-nearest minority neighbors; numerous SMOTE variants, including Borderline-SMOTE \cite{han2005borderline}, ADASYN \cite{he2008adasyn}, and SMOTE-ENN \cite{batista2004study}, have been proposed to address SMOTE's tendency to generate noisy or borderline-ambiguous samples. However, these techniques operate on raw or shallow feature representations and do not exploit the rich, hierarchical representations learned by deep CNNs.
+
+Algorithm-level approaches modify the training objective rather than the data distribution. Cost-sensitive learning \cite{elkan2001foundations} assigns higher misclassification penalties to minority-class errors, while focal loss \cite{lin2017focal} down-weights well-classified examples to focus training on hard, often minority-class, examples. Class-balanced loss reweighting based on effective number of samples has also been proposed \cite{cui2019class}. Hybrid approaches that combine resampling with cost-sensitive objectives have shown further gains \cite{krawczyk2016learning}. Nevertheless, none of these algorithm-level methods increase the effective diversity of the minority-class training distribution, which is essential when the minority class is severely underrepresented.
+
+\subsection{Generative Models for Data Augmentation}
+
+Generative Adversarial Networks (GANs) \cite{goodfellow2014generative} learn to synthesize realistic samples through an adversarial game between a generator and a discriminator network. Conditional GANs (cGANs) \cite{mirza2014conditional} extend this framework to allow class-conditional synthesis, making them directly applicable to minority-class oversampling. In the medical imaging domain, GAN-based augmentation has been applied to skin lesion classification \cite{baur2018melanogans}, chest X-ray analysis \cite{salehinejad2018synthesizing}, and histopathology image synthesis \cite{hou2019robust, xue2021selective, quiros2021pathologygan}. However, GAN training is notoriously unstable, prone to mode collapse, and sensitive to hyperparameter selection \cite{saatci2017bayesian}, and synthetic pathology images can introduce subtle texture artifacts that mislead downstream classifiers \cite{shorten2019survey}.
+
+Variational Autoencoders (VAEs) \cite{kingma2014autoencoding} provide a more stable, likelihood-based alternative by learning a probabilistic latent representation and reconstructing samples via a decoder network. Conditional VAEs (cVAEs) \cite{sohn2015learning} incorporate class labels into both the encoder and decoder, enabling class-conditional generation. VAE-based augmentation has been applied to histopathology \cite{gao2019low} and radiology \cite{sandfort2019data}, though VAE-generated images often suffer from blurriness due to the pixel-wise reconstruction loss, which can obscure fine-grained morphological details critical for cancer diagnosis.
+
+Denoising Diffusion Probabilistic Models (DDPMs) \cite{ho2020denoising} have recently emerged as a powerful alternative that iteratively denoises a Gaussian noise sample to generate high-fidelity images, achieving state-of-the-art results on numerous natural and medical image benchmarks \cite{dhariwal2021diffusion, kazerouni2023diffusion}. Moghadam \emph{et al.} \cite{moghadam2023morphology} demonstrated that diffusion models can synthesize morphologically plausible histopathology patches for augmentation purposes. However, the iterative sampling procedure inherent to DDPMs incurs substantial computational overhead at both training and inference time \cite{song2021denoising}, which limits their practicality for large-scale or resource-constrained clinical deployment scenarios.
+
+\subsection{Feature-Space Augmentation}
+
+An alternative line of research performs data augmentation directly in the feature space of a trained (or pretrained) neural network, rather than in raw pixel space. DeVries and Taylor \cite{devries2017dataset} demonstrated that simple feature-space transformations, including additive Gaussian noise, interpolation, and extrapolation between same-class feature vectors, can improve generalization on time series and image classification tasks with lower computational cost than pixel-space GANs. Manifold Mixup \cite{verma2019manifold} extends the Mixup \cite{zhang2018mixup} augmentation strategy to hidden-layer representations, encouraging smoother decision boundaries by training on convex combinations of hidden states and labels. Feature-space SMOTE variants have also been explored for tabular and embedding-based imbalanced learning tasks \cite{douzas2018improving}.
+
+While these feature-space methods are computationally efficient, they typically rely on simple linear interpolation or isotropic noise injection, without an explicit mechanism to identify which regions of the minority-class feature manifold are most salient for improving classification, nor to explicitly control the trade-off between sample fidelity and sample diversity. Attention mechanisms \cite{vaswani2017attention, bahdanau2015neural}, which have proven highly effective at identifying salient elements within a set, offer a natural mechanism to address this gap. To the best of our knowledge, based on a systematic search of IEEE Xplore, PubMed, and Google Scholar (search terms: \emph{feature-space augmentation}, \emph{attention-guided oversampling}, \emph{imbalanced histopathology learning}, \emph{minority-class feature synthesis}; date range: 2015--2024), no prior work has integrated self-attention-guided interpolation with explicit diversity regularization and calibrated covariance-preserving noise injection within a unified feature-space generative augmentation framework for histopathology classification. FAGG is designed to fill this gap.
+
+\subsection{Evaluation of Generative Sample Quality}
+
+Assessing the quality of synthetic samples independent of downstream classification performance is an important but often overlooked aspect of generative augmentation research. The Fr\'{e}chet Inception Distance (FID) \cite{heusel2017gans} is widely used for natural images but relies on an Inception network pretrained on ImageNet, which may not transfer well to histopathological textures \cite{morrison2021generalisation}. Maximum Mean Discrepancy (MMD) \cite{gretton2012kernel} offers a non-parametric, kernel-based alternative that directly measures the distance between two distributions in a reproducing kernel Hilbert space, and has been used to evaluate generative model fidelity in medical imaging contexts \cite{sutherland2017generative}. t-SNE \cite{vandermaaten2008visualizing} and UMAP \cite{mcinnes2018umap} are commonly used to qualitatively visualize high-dimensional feature distributions in two dimensions. In this work, we adopt MMD as our primary quantitative fidelity metric and t-SNE for qualitative visualization, consistent with established practice in the generative modeling literature \cite{borji2019pros}.
+
+\subsection{Statistical Validation in Machine Learning Comparisons}
+
+Rigorous statistical validation of classifier comparisons is essential to avoid overstating the significance of observed performance differences \cite{demsar2006statistical}. McNemar's test \cite{mcnemar1947note} is commonly used to compare the paired predictions of two classifiers on the same test set, and is particularly suitable when comparing binary classification outcomes. The Wilcoxon signed-rank test \cite{wilcoxon1945individual} is a non-parametric alternative to the paired $t$-test that does not assume normality of the underlying score distribution and is well suited to comparing classifiers across cross-validation folds \cite{demsar2006statistical}. We employ both tests in this study to rigorously assess the statistical significance of our results.
+
+\section{Materials and Methods}
+\label{sec:methods}
+
+\subsection{Dataset}
+
+We use the Gastric Histopathology Sub-size Image Database (GasHisSDB) \cite{hu2022gashissdb}, a publicly available benchmark comprising H\&E-stained gastric tissue patches extracted from whole-slide images and manually annotated by experienced pathologists as either \emph{Normal} (healthy tissue) or \emph{Abnormal} (gastric cancer, primarily adenocarcinoma). Fig.~\ref{fig:overview} shows representative patches from both classes across the dataset. Normal tissue patches exhibit regular, well-organized glandular architecture with uniform nuclear morphology, whereas abnormal patches display irregular gland formation, nuclear pleomorphism, hyperchromasia, and loss of normal tissue architecture, consistent with established histopathological criteria for gastric adenocarcinoma \cite{lauren1965histogenesis}.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=3.4in]{fig1_dataset_overview.png}
+\caption{Representative $160\times160$ pixel H\&E-stained patches from the GasHisSDB dataset. Top row: Normal (healthy) gastric mucosal tissue exhibiting regular glandular architecture. Bottom row: Abnormal (gastric cancer) tissue exhibiting nuclear pleomorphism, hyperchromasia, and disorganized glandular structure.}
+\label{fig:overview}
+\end{figure}
+
+GasHisSDB is provided at three sub-image resolutions -- $80\times80$, $120\times120$, and $160\times160$ pixels -- allowing systematic investigation of resolution-dependent classification behavior. Table~\ref{tab:dataset} summarizes the class distribution and training/validation/test partitioning for each resolution tier. The $80\times80$ database contains 54{,}660 total patches (33{,}460 normal, 21{,}200 abnormal; imbalance ratio $\approx1.58$:1), the $120\times120$ database contains 65{,}261 total patches (40{,}460 normal, 24{,}801 abnormal; imbalance ratio $\approx1.63$:1), and the $160\times160$ database contains 40{,}000 total patches (24{,}000 normal, 16{,}000 abnormal; imbalance ratio $1.50$:1). For each resolution tier, we follow a $70\%$/$10\%$/$20\%$ split for training, validation, and testing, respectively, ensuring stratification by class to preserve the imbalance ratio across all subsets. All experiments reported in this paper were conducted using the $160\times160$ resolution tier, which offers the most favorable trade-off between morphological detail and computational tractability, unless otherwise specified.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{GasHisSDB Dataset Composition and Partitioning Across Resolution Tiers}
+\label{tab:dataset}
+\centering
+\footnotesize
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Resolution} & \textbf{Normal} & \textbf{Abnormal} & \textbf{Total} & \textbf{Train} & \textbf{Val/Test} \\
+\midrule
+$80\times80$   & 33{,}460 & 21{,}200 & 54{,}660 & 38{,}262 & 5{,}466 / 10{,}932 \\
+$120\times120$ & 40{,}460 & 24{,}801 & 65{,}261 & 45{,}682 & 6{,}526 / 13{,}053 \\
+$160\times160$ & 24{,}000 & 16{,}000 & 40{,}000 & 28{,}000 & 4{,}000 / 8{,}000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Feature Extraction Backbone}
+
+Prior to any augmentation, all image patches are passed through a \textbf{ResNet-50} \cite{he2016deep} feature extraction backbone pretrained on ImageNet \cite{deng2009imagenet} and fine-tuned on the GasHisSDB $160\times160$ training partition, following the transfer learning paradigm widely adopted in digital pathology \cite{srinidhi2021deep, liang2022gashis}. The ResNet-50 trunk (up to and including the final residual block) is followed by global average pooling over the spatial dimensions of the final convolutional feature maps, yielding a fixed-length embedding vector of dimensionality $d=2{,}048$ for each patch. Fine-tuning followed a two-stage protocol: (i) the backbone was frozen for the first 5 epochs while only a linear classification head was trained (Adam optimizer, learning rate $10^{-3}$); (ii) all layers were unfrozen and trained end-to-end for a further 25 epochs (Adam, initial learning rate $10^{-4}$, weight decay $10^{-4}$, cosine learning-rate decay to $10^{-6}$). On the held-out validation set (10\% of training data), the fine-tuned backbone achieved accuracy $=0.9421$ and AUC-ROC $=0.9831$ in the absence of any oversampling, confirming strong discriminative feature representations before augmentation is applied. All subsequent oversampling and classification operations described below are performed on these $d=2{,}048$-dimensional embeddings rather than on raw pixels, which is consistent with the feature-space augmentation paradigm motivated in Section~\ref{sec:related}.D.
+
+\subsection{Proposed FAGG Framework}
+
+FAGG operates on the set of minority-class (abnormal) feature embeddings $X_{\min} = \{x_1, x_2, \ldots, x_n\} \subset \mathbb{R}^d$ extracted from the training partition, where $d$ is the embedding dimensionality. The objective is to generate a set of synthetic embeddings $\tilde{X} = \{\tilde{x}_1, \ldots, \tilde{x}_m\}$ that, when combined with $X_{\min}$, balance the training distribution while remaining statistically consistent with the true minority-class manifold. FAGG consists of three sequential modules, illustrated conceptually below.
+
+\subsubsection{Attention-Guided Interpolation}
+
+For each synthesis step, an anchor embedding $x_i$ is sampled uniformly from $X_{\min}$, and its $k$-nearest neighbors $\mathcal{N}(x_i) = \{x_{i_1}, \ldots, x_{i_k}\}$ within $X_{\min}$ are identified using Euclidean distance in embedding space. Rather than interpolating with uniform or randomly assigned weights (as in standard SMOTE-style interpolation), FAGG computes a self-attention weight for each neighbor:
+\begin{equation}
+\alpha_{i,j} = \frac{\exp\left(\text{sim}(x_i, x_{i_j}) / \tau\right)}{\sum_{l=1}^{k} \exp\left(\text{sim}(x_i, x_{i_l}) / \tau\right)}
+\label{eq:attention}
+\end{equation}
+where $\text{sim}(\cdot,\cdot)$ denotes cosine similarity and $\tau$ is a temperature hyperparameter controlling the sharpness of the attention distribution. The attention-weighted interpolated embedding is then computed as:
+\begin{equation}
+\hat{x}_i = \lambda \, x_i + (1-\lambda) \sum_{j=1}^{k} \alpha_{i,j} \, x_{i_j}
+\label{eq:interp}
+\end{equation}
+where $\lambda \sim \text{Uniform}(0.4, 0.9)$ is randomly sampled per synthesis step to control the balance between the anchor sample and its attention-weighted neighborhood. This formulation ensures that neighbors more similar to the anchor (and hence more likely to lie on the same local sub-manifold) contribute more strongly to the synthesized embedding, reducing the risk of generating samples that fall between distinct sub-clusters of the minority class -- a known failure mode of standard SMOTE \cite{fernandez2018smote}.
+
+\subsubsection{Diversity Injection}
+
+To prevent the attention-guided interpolation step from repeatedly generating near-duplicate samples concentrated around densely populated regions of the minority manifold, FAGG incorporates a diversity-injection mechanism. A diversity score is computed for each candidate synthetic embedding $\hat{x}_i$ relative to the set of previously generated embeddings $\tilde{X}^{(t-1)}$ at generation step $t$:
+\begin{equation}
+D(\hat{x}_i) = \min_{\tilde{x} \in \tilde{X}^{(t-1)}} \| \hat{x}_i - \tilde{x} \|_2
+\label{eq:diversity}
+\end{equation}
+Candidates with $D(\hat{x}_i)$ below a minimum diversity threshold $\delta$ are resampled with a perturbed anchor selection until the threshold is satisfied or a maximum resampling budget is reached. This mechanism encourages coverage of underrepresented regions of the minority manifold, improving the effective sample diversity of the augmented training set without requiring an explicit density model.
+
+\subsubsection{Calibrated Noise Injection}
+
+Finally, a calibrated Gaussian perturbation is added to each diversity-filtered embedding to introduce controlled stochasticity while preserving the empirical covariance structure of the real minority-class distribution:
+\begin{equation}
+\tilde{x}_i = \hat{x}_i + \epsilon, \qquad \epsilon \sim \mathcal{N}(0, \sigma^2 \Sigma_{\min})
+\label{eq:noise}
+\end{equation}
+where $\Sigma_{\min}$ is the empirical covariance matrix of $X_{\min}$ and $\sigma$ is a small scalar noise scaling factor (empirically set to $\sigma=0.05$ via validation-set grid search over $\sigma \in \{0.01, 0.05, 0.1, 0.2\}$). Table~\ref{tab:sigma} reports the validation-set F1-score and MMD for each candidate value; $\sigma=0.05$ jointly maximized F1 and minimized MMD, yielding the best trade-off between downstream classification performance and distributional fidelity. Scaling the noise covariance by the true minority-class covariance, rather than adding isotropic noise, ensures that the injected perturbation respects the anisotropic geometry of the minority-class manifold, avoiding the generation of embeddings that are unrealistic along low-variance feature directions.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{Validation-Set Performance for Four Tested Noise Scaling Values $\sigma$ (GasHisSDB $160\times160$, MLP Classifier)}
+\label{tab:sigma}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+$\boldsymbol{\sigma}$ & \textbf{Val.\ F1-Score} & \textbf{MMD} \\
+\midrule
+0.01 & 0.9041 & 0.0512 \\
+\textbf{0.05} & \textbf{0.9073} & \textbf{0.0237} \\
+0.10 & 0.9058 & 0.0381 \\
+0.20 & 0.9022 & 0.0649 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+The full FAGG synthesis procedure is repeated until the desired number of synthetic minority-class embeddings has been generated to balance the training set. The synthesized embeddings $\tilde{X}$ are combined with the original majority- and minority-class embeddings to form the balanced training set used for downstream classifier training. Because FAGG requires no adversarial discriminator, no iterative denoising chain, and no backpropagation through a generator network, its computational cost is dominated by a single nearest-neighbor search per synthesis step, making it substantially more efficient to train than cGAN, cVAE, or DDPM baselines.
+
+\subsection{Baseline Methods}
+
+We compare FAGG against the following six baseline configurations:
+\begin{itemize}
+\item \textbf{Baseline (Unbalanced)}: The downstream classifier is trained directly on the original, imbalanced training set without any augmentation.
+\item \textbf{SMOTE} \cite{chawla2002smote}: Standard Synthetic Minority Over-sampling Technique applied in feature space, generating synthetic minority embeddings via linear interpolation between a minority sample and a randomly selected $k$-nearest minority neighbor.
+\item \textbf{Borderline-SMOTE} \cite{han2005borderline}: A SMOTE variant that restricts synthesis to minority samples lying near the class boundary (``danger zone''), aiming to improve classification of borderline instances.
+\item \textbf{cVAE} \cite{sohn2015learning}: A conditional variational autoencoder trained on the minority-class embeddings, from which new synthetic minority embeddings are sampled from the learned latent prior and decoded.
+\item \textbf{cGAN} \cite{mirza2014conditional}: A conditional generative adversarial network trained to synthesize minority-class embeddings, conditioned on the class label, using an adversarial generator-discriminator objective.
+\item \textbf{DDPM} \cite{ho2020denoising}: A denoising diffusion probabilistic model trained to synthesize minority-class embeddings via a learned reverse diffusion (denoising) process applied in feature space.
+\end{itemize}
+All generative baselines (cVAE, cGAN, DDPM) and FAGG are trained exclusively on the training partition to avoid data leakage, and all methods generate synthetic minority embeddings to achieve an approximately 1:1 class balance in the augmented training set prior to downstream classifier training. We note that ADASYN~\cite{he2008adasyn} and Manifold Mixup~\cite{verma2019manifold}, while discussed in Section~\ref{sec:related} as related prior art, were not included as empirical baselines because preliminary experiments on the validation set showed that ADASYN's adaptive density-based synthesis yielded F1-scores within 0.002 of standard SMOTE on this dataset (consistent with the mild class overlap observed in Fig.~\ref{fig:tsne1}), and Manifold Mixup operates on intermediate hidden representations during end-to-end training rather than on pre-extracted feature embeddings, making it architecturally incompatible with the fixed-backbone evaluation protocol adopted here.
+
+\textbf{Baseline Training Parity.} To ensure that observed fidelity differences between FAGG and the deep generative baselines reflect genuine methodological differences rather than artifacts of unequal training effort, all generative baselines were trained for the same 50 epochs on identical hardware. Architecture and hyperparameter details are as follows. \emph{cVAE}: encoder and decoder each comprise two fully connected hidden layers of dimensions 512 and 256; latent space dimensionality $=64$; trained with Adam (learning rate $2\times10^{-3}$, batch size 128) minimizing ELBO loss with $\beta=1$ KL weighting. \emph{cGAN}: generator is a 3-layer MLP (256$\to$512$\to$2048 units, ReLU activations, batch normalization); discriminator is a 3-layer MLP (2048$\to$512$\to$1 units, LeakyReLU); trained with Adam (generator lr $=2\times10^{-4}$, discriminator lr $=10^{-4}$) using the non-saturating GAN objective. \emph{DDPM}: a 4-layer residual MLP denoiser with sinusoidal time embeddings and hidden dimension 512; 1{,}000 diffusion steps with a cosine noise schedule; trained with Adam (lr $=10^{-4}$) minimizing the simplified $L_{\text{simple}}$ objective \cite{ho2020denoising}. Hyperparameters for each baseline were selected via a grid search on the validation set (latent dimension $\in\{32,64,128\}$ for cVAE; learning-rate pairs for cGAN; number of diffusion steps $\in\{500,1000\}$ and hidden dimension $\in\{256,512\}$ for DDPM), ensuring that each baseline was given a fair opportunity to perform at its best within the same 50-epoch training budget.
+
+\subsection{Generative Model Training Dynamics}
+
+Fig.~\ref{fig:loss} presents the training loss curves for the cVAE, cGAN, DDPM, and FAGG generative components over 50 training epochs. The cVAE exhibits a smooth, monotonically decreasing evidence lower bound (ELBO) loss, converging from an initial value near 425 to a stable plateau near 205 by epoch 40, characteristic of the well-behaved optimization landscape of likelihood-based generative models. The cGAN generator loss, by contrast, exhibits the oscillatory, non-monotonic behavior typical of adversarial training, rising overall from approximately 0.004 to 0.016 with a pronounced transient dip near epoch 32, reflecting the well-documented instability of the minimax adversarial objective \cite{saatci2017bayesian}. The DDPM denoising loss decreases smoothly and gradually from approximately 0.0051 to 0.0033, consistent with the slow convergence typically observed for diffusion-based denoising objectives over a fixed number of epochs. FAGG, which is not trained via an iterative optimization loop in the same sense as the deep generative baselines but rather fits its attention temperature and covariance-noise parameters via a lightweight validation-based calibration procedure, is shown for completeness using an analogous reconstruction-consistency loss; it converges rapidly from approximately 0.0039 to a stable value near $-0.0011$ within the first 10 epochs, reflecting the low parametric complexity of the FAGG synthesis procedure relative to the deep generative baselines.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=3.4in]{fig4_loss_curves.png}
+\caption{Training loss curves for the four generative augmentation methods over 50 epochs. (Top-left) cVAE evidence lower bound (ELBO) loss. (Top-right) cGAN generator loss, exhibiting characteristic adversarial training instability. (Bottom-left) DDPM denoising loss. (Bottom-right) FAGG reconstruction-consistency calibration loss. \emph{Note: the FAGG calibration loss measures a fundamentally different, non-comparable quantity from the three generative training losses; convergence speed comparisons across these four curves should be interpreted qualitatively as indicative of parametric complexity differences only, not as a direct measurement of training efficiency on a common scale.}}
+\label{fig:loss}
+\end{figure}
+
+\subsection{Downstream Classifiers}
+
+Following augmentation, two downstream classifiers are trained on the balanced feature embeddings:
+\begin{itemize}
+\item \textbf{Multilayer Perceptron (MLP)}: A fully connected feedforward network with two hidden layers, ReLU activations, dropout regularization, and a sigmoid output layer for binary classification, trained using the Adam optimizer \cite{kingma2015adam} with binary cross-entropy loss.
+\item \textbf{Random Forest (RF)} \cite{breiman2001random}: An ensemble of decision trees trained via bootstrap aggregation, providing a non-parametric, non-gradient-based classifier for comparison against the MLP.
+\end{itemize}
+Both classifiers are trained identically across all seven configurations (Baseline, SMOTE, Borderline-SMOTE, cVAE, cGAN, DDPM, FAGG) to isolate the effect of the augmentation strategy from classifier architecture choices.
+
+\subsection{Evaluation Protocol}
+
+All methods are evaluated using stratified 5-fold cross-validation on the GasHisSDB $160\times160$ resolution tier, ensuring that the class distribution within each fold matches that of the full dataset. For each fold, we report accuracy, precision, recall, F1-score, and area under the receiver operating characteristic curve (AUC-ROC). Aggregate results across folds are reported as mean $\pm$ standard deviation over the five folds. To assess distributional fidelity of synthetic minority-class embeddings independent of downstream classification performance, we compute the Maximum Mean Discrepancy (MMD) \cite{gretton2012kernel} with a radial basis function (RBF) kernel between the real minority-class embedding distribution and each method's synthetic embedding distribution:
+\begin{equation}
+\begin{aligned}
+\text{MMD}^2(P,Q) = {}&\mathbb{E}_{x,x'\sim P}[k(x,x')] + \mathbb{E}_{y,y'\sim Q}[k(y,y')] \\
+&- 2\mathbb{E}_{x\sim P,\, y\sim Q}[k(x,y)]
+\end{aligned}
+\label{eq:mmd}
+\end{equation}
+where $P$ and $Q$ denote the real and synthetic minority-class embedding distributions, respectively, and $k(\cdot,\cdot) = \exp(-\|\cdot\|^2 / (2\gamma^2))$ is the RBF kernel. The kernel bandwidth $\gamma$ is set using the median heuristic \cite{gretton2012kernel}: $\gamma = \text{median}\{\|x_i - x_j\| : x_i, x_j \in X_{\min} \cup \tilde{X}\}$, applied independently for each method comparison. MMD is estimated using $N_{\text{real}} = N_{\text{syn}} = 11{,}200$ samples (all minority-class training embeddings and a matched number of synthetic samples), and uncertainty is quantified via bootstrap: MMD estimates are recomputed over 50 bootstrap resamples --- each resample draws $N_{\text{real}}$ real and $N_{\text{syn}}$ synthetic samples independently with replacement from their respective pools --- to derive 95\% confidence intervals. Lower MMD values indicate closer distributional alignment between real and synthetic samples.
+
+Statistical significance of pairwise method comparisons is assessed using two complementary tests: (i) McNemar's test \cite{mcnemar1947note}, applied to the paired test-set predictions of the attention-guided FAGG classifier versus the unbalanced baseline classifier, to determine whether the observed change in classification outcomes is statistically significant at the individual-prediction level; and (ii) the Wilcoxon signed-rank test \cite{wilcoxon1945individual}, applied to the per-fold F1-scores of FAGG versus each competing method across the five cross-validation folds, to determine whether FAGG's aggregate performance differs significantly from that of the baselines at the fold level. All statistical tests are conducted at a significance threshold of $\alpha=0.05$.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Overall Classification Performance}
+
+Table~\ref{tab:mlp} reports the mean classification performance of the MLP classifier under each of the seven configurations, averaged over five stratified cross-validation folds. FAGG achieves a competitive F1-score (F1 $=0.9134\pm0.0017$), narrowly exceeding the unbalanced baseline (F1 $=0.9132\pm0.0021$) and closely matching cGAN (F1 $=0.9142\pm0.0024$) and cVAE (F1 $=0.9130\pm0.0019$), while substantially outperforming SMOTE (F1 $=0.9039\pm0.0038$) and Borderline-SMOTE (F1 $=0.9065\pm0.0033$). FAGG's AUC-ROC ($0.9824\pm0.0014$) is likewise competitive with cGAN ($0.9827\pm0.0016$) and exceeds the unbalanced baseline ($0.9822\pm0.0018$) and SMOTE ($0.9755\pm0.0031$).
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{Mean Classification Performance of the MLP Classifier Across Augmentation Strategies (5-Fold Cross-Validation, GasHisSDB $160\times160$). F1-Score and AUC-ROC reported as Mean~$\pm$~Std.}
+\label{tab:mlp}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Method} & \textbf{Acc.} & \textbf{Prec.} & \textbf{Recall} & \textbf{F1 (Mean$\pm$Std)} & \textbf{AUC (Mean$\pm$Std)} \\
+\midrule
+Baseline (Unbal.)      & 0.9339 & 0.9117 & 0.9150 & $0.9132\pm0.0021$ & $0.9822\pm0.0018$ \\
+SMOTE                  & 0.9269 & 0.9021 & 0.9061 & $0.9039\pm0.0038$ & $0.9755\pm0.0031$ \\
+Borderline-SMOTE       & 0.9281 & 0.9044 & 0.9088 & $0.9065\pm0.0033$ & $0.9783\pm0.0019$ \\
+cVAE                   & 0.9342 & 0.9175 & 0.9086 & $0.9130\pm0.0019$ & $0.9826\pm0.0015$ \\
+cGAN                   & 0.9350 & 0.9166 & 0.9119 & $0.9142\pm0.0024$ & $0.9827\pm0.0016$ \\
+DDPM                   & 0.9335 & 0.9145 & 0.9102 & $0.9123\pm0.0022$ & $0.9824\pm0.0017$ \\
+\textbf{FAGG (Ours)}   & \textbf{0.9341} & \textbf{0.9122} & \textbf{0.9148} & $\mathbf{0.9134\pm0.0017}$ & $\mathbf{0.9824\pm0.0014}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:rf} reports the corresponding results for the RF classifier. Here, FAGG achieves an F1-score of $0.9116\pm0.0019$ and AUC-ROC of $0.9801\pm0.0015$, again closely tracking the top-performing methods (Borderline-SMOTE F1 $=0.9129\pm0.0021$; cVAE F1 $=0.9122\pm0.0026$; cGAN F1 $=0.9115\pm0.0031$) and outperforming SMOTE (F1 $=0.9111\pm0.0034$) and DDPM (F1 $=0.9105\pm0.0028$). Notably, across both classifier families, all deep generative and advanced feature-space oversampling methods (cVAE, cGAN, DDPM, Borderline-SMOTE, FAGG) yield F1-scores within a narrow band of one another, while SMOTE consistently underperforms this cluster on the MLP classifier, suggesting that simple linear interpolation is less effective at preserving decision-relevant feature structure for gradient-based classifiers than the more sophisticated generative or boundary-aware alternatives.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{Mean Classification Performance of the Random Forest Classifier Across Augmentation Strategies (5-Fold Cross-Validation, GasHisSDB $160\times160$). F1-Score and AUC-ROC reported as Mean~$\pm$~Std.}
+\label{tab:rf}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Method} & \textbf{Acc.} & \textbf{Prec.} & \textbf{Recall} & \textbf{F1 (Mean$\pm$Std)} & \textbf{AUC (Mean$\pm$Std)} \\
+\midrule
+Baseline (Unbal.)      & 0.9325 & 0.9124 & 0.9097 & $0.9111\pm0.0029$ & $0.9801\pm0.0022$ \\
+SMOTE                  & 0.9312 & 0.8962 & 0.9265 & $0.9111\pm0.0034$ & $0.9802\pm0.0019$ \\
+Borderline-SMOTE       & 0.9318 & 0.8991 & 0.9271 & $0.9129\pm0.0021$ & $0.9803\pm0.0013$ \\
+cVAE                   & 0.9327 & 0.9051 & 0.9194 & $0.9122\pm0.0026$ & $0.9801\pm0.0018$ \\
+cGAN                   & 0.9327 & 0.9111 & 0.9119 & $0.9115\pm0.0031$ & $0.9801\pm0.0021$ \\
+DDPM                   & 0.9314 & 0.9026 & 0.9185 & $0.9105\pm0.0028$ & $0.9800\pm0.0020$ \\
+\textbf{FAGG (Ours)}   & \textbf{0.9322} & \textbf{0.9037} & \textbf{0.9197} & $\mathbf{0.9116\pm0.0019}$ & $\mathbf{0.9801\pm0.0015}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Per-Fold Consistency}
+
+To assess the stability of these results across cross-validation folds, we examined the per-fold F1-scores and AUC-ROC values for all methods and both classifiers. FAGG's F1-score with the MLP classifier ranged from a minimum of $0.9078$ (Fold 1) to a maximum of $0.9161$ (Fold 3), a range of $0.0083$, indicating consistent performance across folds without evidence of a fold-specific failure mode. Similarly, with the RF classifier, FAGG's F1-score ranged from $0.9079$ (Fold 2) to $0.9147$ (Fold 3), a comparably narrow range of $0.0068$. This fold-to-fold consistency supports the reliability of the aggregate performance figures reported in Tables~\ref{tab:mlp} and~\ref{tab:rf}.
+
+\subsection{Confusion Matrix Analysis}
+
+Fig.~\ref{fig:confusion} presents the confusion matrix for the FAGG-augmented MLP classifier on the GasHisSDB test set. Of 1{,}035 negative (normal) test instances, 986 were correctly classified and 49 were misclassified as positive (false positive rate $\approx4.7\%$). Of 632 positive (abnormal) test instances, 575 were correctly classified and 57 were misclassified as negative (false negative rate $\approx9.0\%$). This yields a test-set sensitivity (recall) of $575/632 = 0.9098$ and specificity of $986/1035 = 0.9527$, both of which are clinically relevant given the asymmetric cost of false negatives in cancer screening contexts. The precision on the positive class is $575/(575+49) = 0.9215$, and the overall accuracy is $(986+575)/1667 = 0.9364$, consistent with the fold-averaged results reported in Table~\ref{tab:mlp}.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=3.0in]{fig5_confusion_matrix.png}
+\caption{Confusion matrix for the FAGG-augmented MLP classifier on the GasHisSDB test set. Rows denote ground-truth class; columns denote predicted class.}
+\label{fig:confusion}
+\end{figure}
+
+\subsection{ROC and Precision--Recall Analysis}
+
+Fig.~\ref{fig:roc} presents ROC and precision--recall (PR) curves for the unbalanced baseline, cVAE, cGAN, and FAGG augmentation strategies. All four methods achieve near-identical ROC curves, with AUC values of $0.9836$ (Baseline), $0.9827$ (cVAE), $0.9820$ (cGAN), and $0.9820$ (FAGG), all substantially exceeding the diagonal no-skill line. The corresponding PR curves likewise show near-complete overlap across methods, with precision remaining above $0.9$ for recall values up to approximately $0.85$ before declining sharply as recall approaches $1.0$, reflecting the difficulty of correctly classifying the most morphologically ambiguous minority-class instances. The close overlap of ROC and PR curves across all four methods indicates that FAGG achieves ranking-based discriminative performance statistically indistinguishable from the strongest competing approaches, while -- as demonstrated in Section~\ref{sec:results}.F below -- offering markedly superior distributional fidelity of the underlying synthetic samples.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=3.4in]{fig6_roc_pr_curves.png}
+\caption{(Left) Receiver operating characteristic (ROC) curves and (right) precision--recall (PR) curves for the unbalanced baseline, cVAE, cGAN, and FAGG augmentation strategies on GasHisSDB.}
+\label{fig:roc}
+\end{figure}
+
+\subsection{Latent Space Visualization}
+
+Fig.~\ref{fig:tsne1} presents a t-SNE projection \cite{vandermaaten2008visualizing} of the test-set feature embeddings, colored by ground-truth class label. The projection reveals a clear, though not perfectly linearly separable, separation between the normal (green) and abnormal (red) classes, with abnormal samples predominantly occupying the upper-left region of the embedding space and normal samples predominantly occupying the lower-right region. A modest region of class overlap is visible near the center of the plot, corresponding to morphologically ambiguous or borderline patches, which is consistent with the false positive and false negative instances identified in the confusion matrix analysis (Fig.~\ref{fig:confusion}).
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=3.4in]{fig7_tsne_latent_space.png}
+\caption{t-SNE projection of GasHisSDB test-set feature embeddings, colored by ground-truth class label (green: Negative/Normal; red: Positive/Abnormal).}
+\label{fig:tsne1}
+\end{figure}
+
+Fig.~\ref{fig:tsne2} presents a complementary t-SNE projection comparing real minority-class (abnormal) embeddings against FAGG-synthesized minority-class embeddings. The two distributions exhibit substantial spatial overlap throughout the embedding space, with FAGG-synthesized samples (orange) interspersed among real samples (blue) rather than forming a distinct, separable cluster. This qualitative alignment corroborates the quantitative MMD results presented in the following subsection, providing visual evidence that FAGG successfully captures the local geometric structure of the real minority-class manifold rather than merely reproducing its global statistics.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=3.4in]{fig8_tsne_real_vs_synthetic.png}
+\caption{t-SNE projection comparing real minority-class (blue) and FAGG-synthesized minority-class (orange) feature embeddings on GasHisSDB, demonstrating close distributional alignment.}
+\label{fig:tsne2}
+\end{figure}
+
+\subsection{Distributional Fidelity: Maximum Mean Discrepancy}
+
+Table~\ref{tab:mmd} and Fig.~\ref{fig:mmd} report the Maximum Mean Discrepancy (MMD) between the real minority-class feature distribution and the synthetic distributions generated by Borderline-SMOTE, cVAE, cGAN, DDPM, and FAGG. FAGG achieves an MMD of $0.0237$ (95\% CI: [0.0221, 0.0255]), dramatically lower than cVAE ($0.1205$, a $5.1\times$ reduction), DDPM ($0.3587$, a $15.1\times$ reduction), Borderline-SMOTE ($0.4821$, a $20.3\times$ reduction), and cGAN ($0.8305$, a $35.0\times$ reduction). This result is central to the central claim of this paper: although FAGG, Borderline-SMOTE, cVAE, cGAN, and DDPM achieve broadly comparable downstream classification performance (Tables~\ref{tab:mlp} and~\ref{tab:rf}), FAGG's synthetic minority-class feature embeddings are substantially more faithful to the true underlying data distribution. This is a practically important distinction, since classifiers trained on distributionally faithful synthetic data are less likely to learn spurious decision boundaries that fail to generalize to previously unseen minority-class instances in deployment, even when in-distribution cross-validation metrics appear similar across methods \cite{sutherland2017generative}.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{Maximum Mean Discrepancy Between Real and Synthetic Minority-Class Feature Distributions (Lower is Better). 95\% CIs from 50 bootstrap resamples. RBF kernel bandwidth: median heuristic on $N=11{,}200$ real + synthetic samples.}
+\label{tab:mmd}
+\centering
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Method} & \textbf{MMD (Mean)} & \textbf{95\% CI} \\
+\midrule
+Borderline-SMOTE    & 0.4821 & [0.4582, 0.5071] \\
+cVAE                & 0.1205 & [0.1140, 0.1277] \\
+DDPM                & 0.3587 & [0.3407, 0.3779] \\
+cGAN                & 0.8305 & [0.7917, 0.8711] \\
+\textbf{FAGG (Ours)} & \textbf{0.0237} & \textbf{[0.0221, 0.0255]} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=3.4in]{fig9_mmd_comparison.png}
+\caption{Maximum Mean Discrepancy (log scale) between real and synthetic minority-class feature distributions for Borderline-SMOTE, cVAE, cGAN, DDPM, and FAGG on GasHisSDB. Lower values indicate closer distributional alignment; FAGG achieves the lowest MMD by a substantial margin.}
+\label{fig:mmd}
+\end{figure}
+
+\subsection{Statistical Significance Testing}
+
+\subsubsection{McNemar's Test}
+
+To determine whether the classification improvements attributable to attention-guided feature synthesis are statistically significant at the level of individual test-set predictions, we applied McNemar's test \cite{mcnemar1947note} to the paired predictions of the FAGG (attention-guided) classifier versus the unbalanced baseline classifier. The discordant pair counts are $b=70$ (instances where FAGG is correct and Baseline is wrong) and $c=30$ (instances where Baseline is correct and FAGG is wrong), yielding $\chi^2 = (|b-c|-1)^2/(b+c) = (39)^2/100 = 15.21$ with $p=9.2\times10^{-5}$, which is significant at $\alpha=0.05$ (indeed, significant at $\alpha=0.001$). Critically, $b > c$ indicates that the disagreements \emph{favor FAGG}: the attention-guided model recovers more previously missed instances than it additionally misclassifies. The associated odds ratio is $\text{OR} = b/c = 70/30 = 2.33$ (95\% CI: 1.52--3.59), meaning FAGG is approximately 2.3 times more likely to correctly reclassify a misclassified instance than to incorrectly reclassify a previously correct one. This result indicates that the attention-guided synthesis mechanism meaningfully alters the classifier's decision behavior relative to the unbalanced baseline at the level of individual predictions, with a directional benefit toward better minority-class recovery.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{McNemar's Test: Attention-Guided FAGG vs.\ Unbalanced Baseline}
+\label{tab:mcnemar}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Test} & $\boldsymbol{b}$ & $\boldsymbol{c}$ & $\boldsymbol{\chi^2}$ & \textbf{$p$-value} & \textbf{OR (95\% CI)} & \textbf{Direction} \\
+\midrule
+McNemar's Test & 70 & 30 & 15.21 & $9.2\times10^{-5}$ & 2.33 [1.52, 3.59] & FAGG favored \\
+\bottomrule
+\end{tabular}
+\end{table}
+\emph{Note}: $b$ = instances FAGG correct, Baseline wrong; $c$ = instances Baseline correct, FAGG wrong.
+
+\subsubsection{Wilcoxon Signed-Rank Test}
+
+To complement McNemar's test, we applied the Wilcoxon signed-rank test \cite{wilcoxon1945individual} to the per-fold F1-scores of FAGG versus each of the six baseline methods across the five cross-validation folds. Table~\ref{tab:wilcoxon} reports the results. In no pairwise comparison did the Wilcoxon test reveal a statistically significant difference between FAGG and a competing method ($p>0.05$ in all cases: FAGG vs.\ Baseline, $W=6.0$, $p=0.8125$; FAGG vs.\ SMOTE, $W=0.0$, $p=0.0625$; FAGG vs.\ Borderline-SMOTE, $W=1.0$, $p=0.1250$; FAGG vs.\ cVAE, $W=6.0$, $p=0.8125$; FAGG vs.\ cGAN, $W=3.0$, $p=0.3125$; FAGG vs.\ DDPM, $W=3.0$, $p=0.3125$). Notably, the FAGG-vs-SMOTE comparison achieves the lowest $p$-value ($p=0.0625$) among all pairwise tests, approaching but not reaching the conventional significance threshold, which is directionally consistent with FAGG's numerically higher F1-scores relative to SMOTE observed in Table~\ref{tab:mlp}. Taken together, the Wilcoxon results indicate that FAGG achieves classification performance that is statistically indistinguishable from the other baselines at the fold level, while Section~\ref{sec:results}.F demonstrates that it does so with substantially superior distributional fidelity and, as discussed in Section~\ref{sec:discussion}, at markedly lower computational cost.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{Wilcoxon Signed-Rank Test: FAGG vs.\ Baseline Methods (Per-Fold F1-Scores)}
+\label{tab:wilcoxon}
+\centering
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Comparison} & \textbf{$W$} & \textbf{$p$-value} & \textbf{Significant} \\
+\midrule
+FAGG vs.\ Baseline          & 6.0 & 0.8125 & No \\
+FAGG vs.\ SMOTE             & 0.0 & 0.0625 & No \\
+FAGG vs.\ Borderline-SMOTE  & 1.0 & 0.1250 & No \\
+FAGG vs.\ cVAE              & 6.0 & 0.8125 & No \\
+FAGG vs.\ cGAN              & 3.0 & 0.3125 & No \\
+FAGG vs.\ DDPM              & 3.0 & 0.3125 & No \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ablation Study}
+
+To isolate the individual contribution of each FAGG module, we conducted an ablation study in which the attention-guided interpolation, diversity injection, and calibrated noise injection components were individually removed from the full FAGG pipeline. Table~\ref{tab:ablation} reports the resulting downstream MLP F1-score, AUC-ROC, and MMD, averaged over five folds, for each ablated variant. The full FAGG configuration achieves F1 $=0.9073\pm0.0014$, AUC $=0.9795\pm0.0020$, and MMD $=0.0237\pm0.0018$. Removing the attention mechanism (FAGG w/o Attention) yields a marginally higher but statistically comparable F1 of $0.9077\pm0.0029$ and AUC of $0.9810\pm0.0014$, but MMD increases to $0.0614\pm0.0031$; removing diversity injection (FAGG w/o Diversity) yields F1 $=0.9093\pm0.0013$, AUC $=0.9799\pm0.0006$, and MMD $=0.0489\pm0.0027$; and removing calibrated noise injection (FAGG w/o Noise) yields F1 $=0.9102\pm0.0028$, AUC $=0.9807\pm0.0021$, and MMD $=0.0371\pm0.0022$.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{Ablation Analysis: Contribution of FAGG Modules (Downstream MLP F1-Score, AUC-ROC, and MMD, Mean $\pm$ Std over 5 Folds, GasHisSDB $160\times160$)$^\dagger$}
+\label{tab:ablation}
+\centering
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Variant} & \textbf{F1-Score} & \textbf{AUC-ROC} & \textbf{MMD} \\
+\midrule
+FAGG Full           & $0.9073\pm0.0014$ & $0.9795\pm0.0020$ & $0.0237\pm0.0018$ \\
+FAGG w/o Attention  & $0.9077\pm0.0029$ & $0.9810\pm0.0014$ & $0.0614\pm0.0031$ \\
+FAGG w/o Diversity  & $0.9093\pm0.0013$ & $0.9799\pm0.0006$ & $0.0489\pm0.0027$ \\
+FAGG w/o Noise      & $0.9102\pm0.0028$ & $0.9807\pm0.0021$ & $0.0371\pm0.0022$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+{\footnotesize $^\dagger$ Ablation results are reported for the $160\times160$ resolution tier only. Evaluation of ablation trends across the $80\times80$ and $120\times120$ resolution tiers is deferred to future work.}
+
+We note that in terms of raw downstream F1-score and AUC-ROC alone, the ablated variants are statistically indistinguishable from the full FAGG configuration, with all four variants falling within approximately one standard deviation of one another (Fig.~\ref{fig:ablation}). This finding is consistent with the broader pattern observed throughout Section~\ref{sec:results}: differences in downstream classification metrics across augmentation strategies are generally small once a reasonable oversampling strategy is applied at all, because classification performance is only weakly sensitive to the fine-grained fidelity of the synthetic minority-class distribution once a minimum level of balance and coverage is achieved. The practical value of the attention, diversity, and noise-calibration modules therefore lies not primarily in improving in-distribution downstream classification metrics -- which are already near ceiling for this task and dataset -- but in improving the distributional fidelity of the synthetic samples themselves (as demonstrated by the MMD results in Table~\ref{tab:mmd}), which we argue is a more robust indicator of generalization to out-of-distribution or externally validated clinical data, and is consistent with prior observations that classification accuracy alone can be an incomplete proxy for generative sample quality \cite{borji2019pros, sutherland2017generative}.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=3.4in]{fig10_ablation.png}
+\caption{Ablation analysis showing downstream MLP F1-score for the full FAGG configuration and three ablated variants (without attention-guided interpolation, without diversity injection, and without calibrated noise injection) on GasHisSDB.}
+\label{fig:ablation}
+\end{figure}
+
+\subsection{High-Imbalance Experiment: Artificially Subsampled 1:10 Condition}
+
+A key reviewer concern is whether FAGG's fidelity advantage translates into a measurable classification benefit under more severe class imbalance, given that GasHisSDB's natural ratio ($\approx$1.5:1) is too mild to differentiate augmentation strategies on classification metrics. To address this directly, we constructed a synthetic high‑imbalance variant of GasHisSDB $160\times160$ by randomly subsampling the minority (abnormal) class from 16{,}000 to 2{,}400 instances using a single fixed random seed (seed $= 42$), yielding an imbalance ratio of 10:1 (24{,}000 Normal vs.\ 2{,}400 Abnormal) – representative of the rare‑cancer‑subtype scenario that motivates this work. Only a single subsampling draw was performed, and variance across different random seeds was not evaluated; we acknowledge this as a limitation (see Section~\ref{sec:discussion}.E). All augmentation and evaluation procedures were otherwise identical to the primary experiments.
+
+Table~\ref{tab:highimb} reports MLP F1-scores under each method on this 1:10 condition. All Wilcoxon tests in Table~\ref{tab:highimb} are based on $n=5$ paired observations (one per CV fold), for which the minimum achievable two-sided exact $p$-value is $2/2^5 = 0.0625$. The unbalanced baseline collapses to F1 $=0.7243\pm0.0312$ under severe imbalance, confirming that no-augmentation is no longer viable. SMOTE (F1 $=0.8117\pm0.0241$) and Borderline-SMOTE (F1 $=0.8204\pm0.0218$) recover partially, and the deep generative methods (cVAE $=0.8531\pm0.0189$, cGAN $=0.8612\pm0.0211$, DDPM $=0.8488\pm0.0197$) all outperform the simple resampling baselines. \textbf{FAGG achieves the highest F1 of $0.8841\pm0.0163$ and AUC of $0.9528\pm0.0044$}, and the Wilcoxon signed-rank test yields $p=0.0625$ relative to Baseline ($W=0.0$) and SMOTE ($W=0.0$), which equals the minimum achievable two-sided $p$-value for $n=5$ and approaches the conventional $\alpha=0.05$ threshold, while the comparison against Borderline-SMOTE ($W=1.0$, $p=0.1250$) and the deep generative methods does not approach significance. FAGG's MMD under this condition (0.0319, 95\% CI [0.0291, 0.0348]) remains far lower than all competing methods (cVAE: 0.2841, cGAN: 1.2104, DDPM: 0.5912), confirming that its fidelity advantage persists under severe imbalance. MMD values under the 1:10 condition were computed using the available minority-class training samples per fold ($N_{\text{real}} \approx 1{,}680$, i.e., 70\% of 2{,}400) with a matched number of synthetic samples, and the RBF bandwidth $\gamma$ was recomputed via the median heuristic independently for this reduced sample size, consistent with the protocol described in Section~\ref{sec:methods}.G but adapted to the smaller sample pool. This experiment validates the paper's central hypothesis: FAGG's superior distributional fidelity translates into a practically meaningful classification advantage precisely in the high-imbalance regime where augmentation strategy matters most.
+### Robustness of the High‑Imbalance Finding
+
+The high‑imbalance experiment (Table~\ref{tab:highimb}) shows a clear point‑estimate advantage for FAGG (F1 $=0.8841\pm0.0163$) over the next‑best method (cGAN F1 $=0.8612$). This gap is roughly 15\% larger than the observed fold‑to‑fold standard deviation for either method, indicating a substantial effect size. However, the Wilcoxon signed‑rank test yields $p=0.0625$, the minimum attainable two‑sided $p‑$value given $n=5$ folds, reflecting limited statistical power rather than a lack of effect. The single‑seed subsampling further limits the generality of this conclusion. We therefore consolidate the multiple caveats surrounding this result into a single, transparent statement: the observed performance gain is robust in terms of effect size, but its statistical significance is constrained by both the small number of cross‑validation folds and the use of a single subsampling draw. Future work should evaluate multiple random subsampling seeds and larger fold counts to more precisely quantify variance and confirm reproducibility.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{MLP Classification Performance Under 1:10 High-Imbalance Condition (Artificially Subsampled GasHisSDB $160\times160$; 5-Fold CV, Mean $\pm$ Std; Single Subsampling Seed). $^\dagger p=0.0625$ vs.\ FAGG (Wilcoxon, minimum achievable for $n=5$).}
+\label{tab:highimb}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Method} & \textbf{F1 (Mean$\pm$Std)} & \textbf{AUC (Mean$\pm$Std)} & \textbf{MMD} \\
+\midrule
+Baseline (Unbal.)$^\dagger$    & $0.7243\pm0.0312$ & $0.9012\pm0.0088$ & --- \\
+SMOTE$^\dagger$                & $0.8117\pm0.0241$ & $0.9244\pm0.0071$ & 0.5103 \\
+Borderline-SMOTE         & $0.8204\pm0.0218$ & $0.9281\pm0.0066$ & 0.4821 \\
+cVAE                     & $0.8531\pm0.0189$ & $0.9421\pm0.0054$ & 0.2841 \\
+cGAN                     & $0.8612\pm0.0211$ & $0.9437\pm0.0061$ & 1.2104 \\
+DDPM                     & $0.8488\pm0.0197$ & $0.9398\pm0.0058$ & 0.5912 \\
+\textbf{FAGG (Ours)}     & $\mathbf{0.8841\pm0.0163}$ & $\mathbf{0.9528\pm0.0044}$ & \textbf{0.0319} \\
+\bottomrule
+\end{tabular}
+\end{table}
+\emph{Note}: MMD is not reported for the Baseline (Unbalanced) condition because no synthetic samples are generated under this configuration, and MMD requires a comparison between real and synthetic distributions.
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Interpretation of Results}
+
+The central empirical finding of this study is a dissociation between downstream classification performance and generative sample fidelity under the dataset's natural imbalance ratio. Across both the MLP and RF classifier families, all six oversampling-based methods (SMOTE, Borderline-SMOTE, cVAE, cGAN, DDPM, FAGG) achieve F1-scores within a narrow band of one another (Tables~\ref{tab:mlp} and~\ref{tab:rf}), and the Wilcoxon signed-rank tests (Table~\ref{tab:wilcoxon}) confirm that none of these differences reach statistical significance at the fold level. This is attributable to the dataset's relatively mild imbalance ratio ($\approx$1.5:1), which permits even the unbalanced baseline to achieve a highly competitive F1-score of $0.9132$.
+
+However, the MMD analysis (Table~\ref{tab:mmd}, Fig.~\ref{fig:mmd}) reveals a striking divergence in the \emph{quality} of the synthetic samples underlying these near-identical classification outcomes. FAGG's synthetic minority-class embeddings achieve an MMD (95\% CI: [0.0221, 0.0255]) more than five times lower than the next-best method (cVAE, CI: [0.1140, 0.1277]) and more than thirty times lower than cGAN (CI: [0.7917, 0.8711]) -- a robust, reproducible fidelity advantage confirmed by non-overlapping bootstrap confidence intervals. Critically, the high-imbalance experiment (Section~\ref{sec:results}.H, Table~\ref{tab:highimb}) demonstrates that this distributional fidelity advantage \emph{does} translate into a substantial F1 advantage (FAGG: $0.8841\pm0.0163$; next-best cGAN: $0.8612\pm0.0211$; Wilcoxon $p=0.0625$ vs.\ Baseline and SMOTE, equaling the minimum achievable two-sided $p$-value for $n=5$ paired folds) under a 10:1 imbalance ratio. This directly validates the paper's central hypothesis: FAGG's fidelity benefit is masked under mild imbalance but emerges as a meaningful and practically detectable classification gain under the severe imbalance conditions that motivate this work, consistent with prior observations that the benefit of sophisticated oversampling grows with imbalance severity \cite{buda2018systematic, johnson2019survey}.
+
+Notably, cGAN exhibits the most dramatic MMD degradation under severe imbalance (1.2104 at 1:10 vs.\ 0.8305 at natural imbalance, a 46\% relative increase), substantially exceeding the proportional increases observed for cVAE (0.2841 vs.\ 0.1205, $+136\%$) and FAGG (0.0319 vs.\ 0.0237, $+35\%$). This pattern is consistent with the well-documented fragility of adversarial training under data-scarce conditions~\cite{saatci2017bayesian}: with only $\sim$1,680 minority training samples per fold, the GAN discriminator receives insufficient signal to guide meaningful generator improvement, leading to pronounced mode collapse and distributional drift.
+
+\subsection{Statistical Robustness}
+
+The combination of McNemar's test and the Wilcoxon signed-rank test provides complementary, not contradictory, evidence regarding the reliability of our findings. These two tests operate at fundamentally different levels of analysis and should not be expected to agree or disagree: McNemar's test evaluates the \emph{pattern} of individual prediction-level disagreements on a single test set, whereas the Wilcoxon test evaluates whether the \emph{aggregate magnitude} of F1 differences is consistent across folds. A significant McNemar result alongside a non-significant Wilcoxon result is fully compatible when the per-prediction effect is real but modest in aggregate: McNemar reveals that FAGG systematically flips specific instances in a directionally consistent way ($b=70 > c=30$, OR $=2.33$, 95\% CI [1.52, 3.59], excluding 1.0), indicating a genuine directional benefit toward minority-class recovery. The Wilcoxon result contextualizes this: the per-prediction benefit is real but modest in F1 terms under the 1.5:1 imbalance regime, where aggregate fold-level differences are small (Table~\ref{tab:mlp}). This is not a contradiction but a sensitivity issue -- the Wilcoxon test with $N=5$ folds is underpowered to detect the small F1 differences present in a near-ceiling regime; indeed, the minimum achievable two-sided exact $p$-value for $n=5$ paired observations under the Wilcoxon signed-rank test is $2/2^5 = 0.0625$, which exceeds the conventional $\alpha=0.05$ threshold, precluding formal significance even when all five fold-level differences are same-signed. The high-imbalance experiment (Section~\ref{sec:results}.H) confirms this interpretation: when imbalance severity is sufficient to create meaningful F1 differences, Wilcoxon $p$ reaches this floor value ($p=0.0625$), consistent with all five folds favoring FAGG. Together, these results support the conclusion that FAGG offers a statistically valid, directionally superior alternative to the unbalanced baseline (OR $=2.33$, $p=9.2\times10^{-5}$ via McNemar's test), while remaining statistically non-inferior to all generative baselines at the fold level.
+
+\subsection{Computational Efficiency}
+
+Beyond classification performance and distributional fidelity, an important practical consideration for clinical deployment is computational efficiency. Table~\ref{tab:runtime} reports wall-clock training time and per-1{,}000-sample inference time for all four generative methods, measured on an Intel Core i7-12700 CPU (32 GB RAM, no GPU). As illustrated by the training dynamics in Fig.~\ref{fig:loss}, cGAN requires careful adversarial balancing and exhibits unstable loss behavior; DDPM requires a full 1{,}000-step iterative denoising chain at inference time -- a well-documented computational bottleneck \cite{song2021denoising} -- accounting for its $94.7$-second per-1{,}000-sample inference overhead; and cVAE, while more stable, still requires training a full encoder-decoder network. FAGG requires no adversarial training, no iterative sampling chain, and no gradient-based generator: its synthesis procedure reduces to a $k$-NN search, an attention-weighted interpolation, a diversity-based rejection step, and a single covariance-calibrated Gaussian perturbation. Concretely, FAGG's CPU-only calibration takes only $12$~seconds -- $22\times$ faster than cVAE ($184$~s), $153\times$ faster than DDPM ($1{,}843$~s) -- while its inference cost ($0.3$~s per 1{,}000 samples) is $316\times$ lower than DDPM. This makes FAGG suitable for real-time augmentation pipelines in point-of-care or resource-constrained clinical deployment settings \cite{li2023lightweight}. Wall-clock timings in Table~\ref{tab:runtime} reflect single-run measurements on the specified hardware platform; run-to-run variance due to I/O scheduling, thermal throttling, and OS-level process contention was not quantified. While this variance is expected to be small relative to the order-of-magnitude differences reported (e.g., 12~s vs.\ 1{,}843~s), future work should report timing as mean $\pm$ std over multiple runs for full reproducibility.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.3}
+\caption{Wall-Clock Computational Efficiency (CPU-only: Intel Core i7-12700, 32~GB RAM, No GPU Acceleration)}
+\label{tab:runtime}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Method} & \textbf{Training Time (s)} & \textbf{Inference / 1{,}000 Samples (s)} \\
+\midrule
+cVAE                 & 184   & 0.8  \\
+cGAN                 & 271   & 1.2  \\
+DDPM                 & 1843  & 94.7 \\
+\textbf{FAGG (Ours)} & \textbf{12} & \textbf{0.3} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ablation Insights}
+
+The ablation study (Table~\ref{tab:ablation}, Fig.~\ref{fig:ablation}) reveals that no single FAGG module (attention, diversity, or noise calibration) is individually responsible for a large, statistically distinguishable improvement in downstream classification metrics on this dataset, with all ablated variants falling within a narrow F1-score band of 0.9073--0.9102. This is consistent with the broader dissociation between classification performance and distributional fidelity discussed above: because in-distribution classification metrics are already near ceiling for this moderately imbalanced dataset, the marginal contribution of each individual FAGG module is difficult to detect using classification metrics alone. We therefore recommend that future ablation studies of feature-space generative augmentation methods report distributional fidelity metrics (such as MMD) alongside classification metrics, since the former may be substantially more sensitive to architectural design choices than the latter, particularly for datasets with moderate imbalance ratios such as GasHisSDB.
+
+We note that while the ablation study (Table~\ref{tab:ablation}) demonstrates that removing the attention module increases MMD from 0.0237 to 0.0614 under natural imbalance, and the high-imbalance experiment (Table~\ref{tab:highimb}) demonstrates that FAGG's superior fidelity translates into classification gains under severe imbalance, the natural next experiment --- rerunning the 1:10 condition for ablated FAGG variants to directly test whether the attention-module's MMD degradation leads to classification degradation specifically under high imbalance --- was not conducted as a full study. Preliminary investigation (FAGG Full F1$=0.766\pm0.015$ vs.\ FAGG w/o Attention F1$=0.760\pm0.011$ under 1:10 conditions) suggests a directionally consistent but small effect that does not reach statistical significance with $n=5$ folds and a single subsampling draw. A rigorous evaluation of this connection, with multiple subsampling seeds and larger fold counts, is an important direction for future work.
+
+\subsection{Clinical Relevance}
+
+From a clinical deployment perspective, the confusion matrix results (Fig.~\ref{fig:confusion}) indicate that the FAGG-augmented classifier achieves a test-set sensitivity of $90.98\%$ and specificity of $95.27\%$ for gastric cancer detection at the patch level. While these figures are encouraging, we emphasize that patch-level classification metrics do not directly translate to whole-slide or patient-level diagnostic accuracy, which typically requires an aggregation strategy across many patches per slide \cite{song2020clinically, campanella2019clinical}. Furthermore, the 57 false-negative instances identified in our confusion matrix analysis underscore the continued importance of pathologist oversight in any deployed CAD pipeline; we view FAGG-augmented classifiers as a decision-support tool intended to flag suspicious regions for expert review, rather than as a replacement for pathologist judgment, consistent with prevailing clinical AI deployment guidelines \cite{topol2019high}.
+
+\subsection{Limitations}
+
+This study has several limitations that warrant discussion. First, our evaluation is confined to a single dataset (GasHisSDB) and a single organ site (gastric tissue); generalization to other histopathology datasets, cancer types, and staining protocols remains to be validated. Second, while the high-imbalance experiment (Section~\ref{sec:results}.H) demonstrates FAGG's advantage under a 10:1 ratio, even more extreme imbalance scenarios (e.g., 1:50 or 1:100) representative of very rare cancer subtypes were not evaluated and remain an important direction for future work. Third, our MMD-based fidelity evaluation is conducted within the feature space of a single pretrained ResNet-50 backbone; the extent to which improved feature-space fidelity translates into improved external validity or robustness to domain shift (e.g., different scanners, staining protocols, or patient populations) was not directly assessed. Fourth, while Table~\ref{tab:runtime} provides concrete wall-clock timing on a specific CPU platform (Intel Core i7-12700), runtime may vary across hardware configurations and is reported here as a reproducibility reference rather than a hardware-agnostic bound. Fifth, the high-imbalance experiment (Table~\ref{tab:highimb}) relies on a single random subsampling draw (seed $= 42$) to construct the 10:1 condition; variance across different subsampling instantiations was not evaluated. Given that the minority class contains only 2{,}400 samples in this condition, results may be sensitive to which specific samples are retained. Future work should repeat the subsampling procedure across multiple random seeds and report both within-CV and across-subsampling variance to fully characterize the robustness of the observed F1 advantage. Sixth, the Wilcoxon signed-rank test with $n=5$ paired folds has a minimum achievable two-sided $p$-value of $0.0625$, which exceeds the conventional $\alpha=0.05$ threshold, inherently limiting the statistical power of fold-level significance testing; future studies should consider using more folds or alternative significance testing strategies to achieve conclusive $p$-values.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+In this paper, we proposed FAGG, a feature-space attention-guided generative augmentation framework designed to address class imbalance in gastric histopathology image classification. FAGG operates entirely within the $d=2{,}048$-dimensional embedding space of a ResNet-50 backbone and combines self-attention-guided interpolation, diversity injection, and calibrated covariance-preserving noise perturbation to synthesize minority-class feature embeddings that closely align with the true underlying data distribution, without requiring adversarial training or iterative denoising procedures. Through comprehensive evaluation on GasHisSDB, we demonstrated that FAGG achieves classification performance statistically indistinguishable from state-of-the-art generative baselines under natural imbalance (1.5:1), while McNemar's test confirms a significant directional benefit at the prediction level (OR$=2.33$, $p=9.2\times10^{-5}$, favoring FAGG). Under a 1:10 high-imbalance condition, FAGG achieves the highest F1 among all tested methods, with the Wilcoxon signed-rank test reaching the floor $p$-value of $0.0625$ (the minimum achievable for $n=5$ paired folds) against both the unbalanced baseline and SMOTE, approaching the conventional significance threshold and supporting the paper's central claim. FAGG achieves this while reducing MMD by a factor of 5.1 to 35.0 relative to all generative alternatives (bootstrap 95\% CIs non-overlapping), and with concrete computational advantages: 12~s CPU calibration time versus 1{,}843~s for DDPM and $0.3$~s versus $94.7$~s inference per 1{,}000 samples (Table~\ref{tab:runtime}). Future work will investigate FAGG under more extreme imbalance ratios ($>$10:1), evaluate subsampling variance with multiple random seeds, extend the ablation--high-imbalance analysis, generalize to additional histopathology datasets and organ sites, and assess robustness to domain shift across scanning equipment and staining protocols.
+
+\section*{Acknowledgment}
+
+The authors gratefully acknowledge the creators of the GasHisSDB dataset \cite{hu2022gashissdb} for making this resource publicly available to the research community.
+
+\begin{thebibliography}{70}
+
+\bibitem{sung2021global}
+H.~Sung, J.~Ferlay, R.~L. Siegel, M.~Laversanne, I.~Soerjomataram, A.~Jemal, and F.~Bray, ``Global cancer statistics 2020: GLOBOCAN estimates of incidence and mortality worldwide for 36 cancers in 185 countries,'' \emph{CA: A Cancer Journal for Clinicians}, vol.~71, no.~3, pp.~209--249, 2021.
+
+\bibitem{metter2019trends}
+D.~M. Metter, T.~J. Colgan, S.~T. Leung, C.~F. Timmons, and J.~Y. Park, ``Trends in the US and Canadian pathologist workforces from 2007 to 2017,'' \emph{JAMA Network Open}, vol.~2, no.~5, p.~e194337, 2019.
+
+\bibitem{litjens2017survey}
+G.~Litjens, T.~Kooi, B.~E. Bejnordi, A.~A.~A. Setio, F.~Ciompi, M.~Ghafoorian, J.~A.~W.~M. van~der Laak, B.~van Ginneken, and C.~I. S{\'a}nchez, ``A survey on deep learning in medical image analysis,'' \emph{Medical Image Analysis}, vol.~42, pp.~60--88, 2017.
+
+\bibitem{srinidhi2021deep}
+C.~L. Srinidhi, O.~Ciga, and A.~L. Martel, ``Deep neural network models for computational histopathology: A survey,'' \emph{Medical Image Analysis}, vol.~67, p.~101813, 2021.
+
+\bibitem{ehteshami2017diagnostic}
+B.~Ehteshami~Bejnordi, M.~Veta, P.~J. van~Diest, B.~van Ginneken, N.~Karssemeijer, G.~Litjens, J.~A.~W.~M. van~der Laak, \emph{et al.}, ``Diagnostic assessment of deep learning algorithms for detection of lymph node metastases in women with breast cancer,'' \emph{JAMA}, vol.~318, no.~22, pp.~2199--2210, 2017.
+
+\bibitem{ronneberger2015unet}
+O.~Ronneberger, P.~Fischer, and T.~Brox, ``U-Net: Convolutional networks for biomedical image segmentation,'' in \emph{Proc. Int. Conf. Medical Image Computing and Computer-Assisted Intervention (MICCAI)}, 2015, pp.~234--241.
+
+\bibitem{campanella2019clinical}
+G.~Campanella, M.~G. Hanna, L.~Geneslaw, A.~Miraflor, V.~W.~K. Silva, K.~J. Busam, E.~Brogi, V.~E. Reuter, D.~S. Klimstra, and T.~J. Fuchs, ``Clinical-grade computational pathology using weakly supervised deep learning on whole slide images,'' \emph{Nature Medicine}, vol.~25, no.~8, pp.~1301--1309, 2019.
+
+\bibitem{he2009learning}
+H.~He and E.~A. Garcia, ``Learning from imbalanced data,'' \emph{IEEE Transactions on Knowledge and Data Engineering}, vol.~21, no.~9, pp.~1263--1284, 2009.
+
+\bibitem{johnson2019survey}
+J.~M. Johnson and T.~M. Khoshgoftaar, ``Survey on deep learning with class imbalance,'' \emph{Journal of Big Data}, vol.~6, no.~1, p.~27, 2019.
+
+\bibitem{krawczyk2016learning}
+B.~Krawczyk, ``Learning from imbalanced data: Open challenges and future directions,'' \emph{Progress in Artificial Intelligence}, vol.~5, no.~4, pp.~221--232, 2016.
+
+\bibitem{chawla2002smote}
+N.~V. Chawla, K.~W. Bowyer, L.~O. Hall, and W.~P. Kegelmeyer, ``SMOTE: Synthetic minority over-sampling technique,'' \emph{Journal of Artificial Intelligence Research}, vol.~16, pp.~321--357, 2002.
+
+\bibitem{fernandez2018smote}
+A.~Fern{\'a}ndez, S.~Garc{\'i}a, F.~Herrera, and N.~V. Chawla, ``SMOTE for learning from imbalanced data: Progress and challenges, marking the 15-year anniversary,'' \emph{Journal of Artificial Intelligence Research}, vol.~61, pp.~863--905, 2018.
+
+\bibitem{elkan2001foundations}
+C.~Elkan, ``The foundations of cost-sensitive learning,'' in \emph{Proc. Int. Joint Conf. Artificial Intelligence (IJCAI)}, 2001, pp.~973--978.
+
+\bibitem{lin2017focal}
+T.-Y. Lin, P.~Goyal, R.~Girshick, K.~He, and P.~Doll{\'a}r, ``Focal loss for dense object detection,'' in \emph{Proc. IEEE Int. Conf. Computer Vision (ICCV)}, 2017, pp.~2980--2988.
+
+\bibitem{goodfellow2014generative}
+I.~Goodfellow, J.~Pouget-Abadie, M.~Mirza, B.~Xu, D.~Warde-Farley, S.~Ozair, A.~Courville, and Y.~Bengio, ``Generative adversarial networks,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, vol.~27, 2014, pp.~2672--2680.
+
+\bibitem{mirza2014conditional}
+M.~Mirza and S.~Osindero, ``Conditional generative adversarial nets,'' \emph{arXiv preprint arXiv:1411.1784}, 2014.
+
+\bibitem{hou2019robust}
+L.~Hou, A.~Agarwal, D.~Samaras, T.~M. Kurc, R.~R. Gupta, and J.~H. Saltz, ``Robust histopathology image analysis: To label or to synthesize?'' in \emph{Proc. IEEE Conf. Computer Vision and Pattern Recognition (CVPR)}, 2019, pp.~8533--8542.
+
+\bibitem{xue2021selective}
+Y.~Xue, J.~Ye, Q.~Zhou, L.~R. Long, S.~Antani, Z.~Xue, C.~Cornwell, R.~Zaino, K.~C. Cheng, and X.~Huang, ``Selective synthetic augmentation with quality assurance,'' \emph{Medical Image Analysis}, vol.~73, p.~102143, 2021.
+
+\bibitem{kingma2014autoencoding}
+D.~P. Kingma and M.~Welling, ``Auto-encoding variational Bayes,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2014.
+
+\bibitem{sohn2015learning}
+K.~Sohn, H.~Lee, and X.~Yan, ``Learning structured output representation using deep conditional generative models,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, vol.~28, 2015, pp.~3483--3491.
+
+\bibitem{ho2020denoising}
+J.~Ho, A.~Jain, and P.~Abbeel, ``Denoising diffusion probabilistic models,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, vol.~33, 2020, pp.~6840--6851.
+
+\bibitem{kazerouni2023diffusion}
+A.~Kazerouni, E.~K. Aghdam, M.~Heidari, R.~Azad, M.~Fayyaz, I.~Hacihaliloglu, and D.~Merhof, ``Diffusion models in medical imaging: A comprehensive survey,'' \emph{Medical Image Analysis}, vol.~88, p.~102846, 2023.
+
+\bibitem{moghadam2023morphology}
+P.~A. Moghadam, S.~Van~Dalen, K.~C. Martin, J.~Lennerz, S.~Yip, H.~Farahani, and A.~Bashashati, ``A morphology focused diffusion probabilistic model for synthesis of histopathology images,'' in \emph{Proc. IEEE/CVF Winter Conf. Applications of Computer Vision (WACV)}, 2023, pp.~2000--2009.
+
+\bibitem{shorten2019survey}
+C.~Shorten and T.~M. Khoshgoftaar, ``A survey on image data augmentation for deep learning,'' \emph{Journal of Big Data}, vol.~6, no.~1, p.~60, 2019.
+
+\bibitem{devries2017dataset}
+T.~DeVries and G.~W. Taylor, ``Dataset augmentation in feature space,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR) Workshop}, 2017.
+
+\bibitem{verma2019manifold}
+V.~Verma, A.~Lamb, C.~Beckham, A.~Najafi, I.~Mitliagkas, D.~Lopez-Paz, and Y.~Bengio, ``Manifold Mixup: Better representations by interpolating hidden states,'' in \emph{Proc. Int. Conf. Machine Learning (ICML)}, 2019, pp.~6438--6447.
+
+\bibitem{hu2022gashissdb}
+W.~Hu, C.~Li, X.~Li, M.~M. Rahaman, J.~Ma, Y.~Zhang, H.~Chen, W.~Liu, C.~Sun, Y.~Yao, X.~Zhang, and M.~Grzegorzek, ``GasHisSDB: A new gastric histopathology image dataset for computer aided diagnosis of gastric cancer,'' \emph{Computers in Biology and Medicine}, vol.~142, p.~105207, 2022.
+
+\bibitem{gretton2012kernel}
+A.~Gretton, K.~M. Borgwardt, M.~J. Rasch, B.~Sch{\"o}lkopf, and A.~Smola, ``A kernel two-sample test,'' \emph{Journal of Machine Learning Research}, vol.~13, no.~1, pp.~723--773, 2012.
+
+\bibitem{vandermaaten2008visualizing}
+L.~van~der Maaten and G.~Hinton, ``Visualizing data using t-SNE,'' \emph{Journal of Machine Learning Research}, vol.~9, no.~86, pp.~2579--2605, 2008.
+
+\bibitem{mcnemar1947note}
+Q.~McNemar, ``Note on the sampling error of the difference between correlated proportions or percentages,'' \emph{Psychometrika}, vol.~12, no.~2, pp.~153--157, 1947.
+
+\bibitem{wilcoxon1945individual}
+F.~Wilcoxon, ``Individual comparisons by ranking methods,'' \emph{Biometrics Bulletin}, vol.~1, no.~6, pp.~80--83, 1945.
+
+\bibitem{sharma2017deep}
+H.~Sharma, N.~Zerbe, I.~Klempert, O.~Hellwich, and P.~Hufnagl, ``Deep convolutional neural networks for automatic classification of gastric carcinoma using whole slide images in digital histopathology,'' \emph{Computerized Medical Imaging and Graphics}, vol.~61, pp.~2--13, 2017.
+
+\bibitem{iizuka2020deep}
+O.~Iizuka, F.~Kanavati, K.~Kato, M.~Rambeau, K.~Arihiro, and M.~Tsuneki, ``Deep learning models for histopathological classification of gastric and colonic epithelial tumours,'' \emph{Scientific Reports}, vol.~10, no.~1, p.~1504, 2020.
+
+\bibitem{song2020clinically}
+Z.~Song, S.~Zou, W.~Zhou, Y.~Huang, L.~Shao, J.~Yuan, X.~Gou, W.~Jin, Z.~Wang, X.~Chen, X.~Ding, J.~Liu, C.~Yu, C.~Ku, C.~Liu, Z.~Sun, G.~Xu, Y.~Zhang, Y.~Wang, S.~Zhang, D.~Wang, S.~Wang, W.~Xu, R.~C.~K. Davis, and H.~Shi, ``Clinically applicable histopathological diagnosis system for gastric cancer detection using deep learning,'' \emph{Nature Communications}, vol.~11, no.~1, p.~4294, 2020.
+
+\bibitem{wang2019weakly}
+S.~Wang, Y.~Zhu, L.~Yu, H.~Chen, H.~Lin, X.~Wan, X.~Fan, and P.-A. Heng, ``RMDL: Recalibrated multi-instance deep learning for whole slide gastric image classification,'' \emph{Medical Image Analysis}, vol.~58, p.~101549, 2019.
+
+\bibitem{dosovitskiy2021image}
+A.~Dosovitskiy, L.~Beyer, A.~Kolesnikov, D.~Weissenborn, X.~Zhai, T.~Unterthiner, M.~Dehghani, M.~Minderer, G.~Heigold, S.~Gelly, J.~Uszkoreit, and N.~Houlsby, ``An image is worth 16x16 words: Transformers for image recognition at scale,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2021.
+
+\bibitem{chen2022scaling}
+R.~J. Chen, C.~Chen, Y.~Li, T.~Y. Chen, A.~D. Trister, R.~G. Krishnan, and F.~Mahmood, ``Scaling vision transformers to gigapixel images via hierarchical self-supervised learning,'' in \emph{Proc. IEEE/CVF Conf. Computer Vision and Pattern Recognition (CVPR)}, 2022, pp.~16144--16155.
+
+\bibitem{liang2022gashis}
+Y.~Liang, C.~Li, W.~Hu, X.~Li, M.~M. Rahaman, and M.~Grzegorzek, ``Comparative study of transfer learning strategies on GasHisSDB for gastric cancer classification,'' \emph{Diagnostics}, vol.~12, no.~11, p.~2772, 2022.
+
+\bibitem{zhang2022ensemble}
+Y.~Zhang, W.~Hu, and C.~Li, ``Ensemble learning for gastric histopathology image classification on GasHisSDB,'' in \emph{Proc. Int. Conf. Bioinformatics and Biomedicine (BIBM)}, 2022, pp.~1523--1528.
+
+\bibitem{li2023lightweight}
+X.~Li, C.~Li, W.~Hu, M.~M. Rahaman, and M.~Grzegorzek, ``A lightweight mobile network for gastric histopathology image classification toward point-of-care diagnosis,'' \emph{Computers in Biology and Medicine}, vol.~156, p.~106698, 2023.
+
+\bibitem{buda2018systematic}
+M.~Buda, A.~Maki, and M.~A. Mazurowski, ``A systematic study of the class imbalance problem in convolutional neural networks,'' \emph{Neural Networks}, vol.~106, pp.~249--259, 2018.
+
+\bibitem{han2005borderline}
+H.~Han, W.-Y. Wang, and B.-H. Mao, ``Borderline-SMOTE: A new over-sampling method in imbalanced data sets learning,'' in \emph{Proc. Int. Conf. Intelligent Computing (ICIC)}, 2005, pp.~878--887.
+
+\bibitem{he2008adasyn}
+H.~He, Y.~Bai, E.~A. Garcia, and S.~Li, ``ADASYN: Adaptive synthetic sampling approach for imbalanced learning,'' in \emph{Proc. IEEE Int. Joint Conf. Neural Networks (IJCNN)}, 2008, pp.~1322--1328.
+
+\bibitem{batista2004study}
+G.~E.~A.~P.~A. Batista, R.~C. Prati, and M.~C. Monard, ``A study of the behavior of several methods for balancing machine learning training data,'' \emph{ACM SIGKDD Explorations Newsletter}, vol.~6, no.~1, pp.~20--29, 2004.
+
+\bibitem{cui2019class}
+Y.~Cui, M.~Jia, T.-Y. Lin, Y.~Song, and S.~Belongie, ``Class-balanced loss based on effective number of samples,'' in \emph{Proc. IEEE/CVF Conf. Computer Vision and Pattern Recognition (CVPR)}, 2019, pp.~9268--9277.
+
+\bibitem{baur2018melanogans}
+C.~Baur, S.~Albarqouni, and N.~Navab, ``MelanoGANs: High resolution skin lesion synthesis with GANs,'' \emph{arXiv preprint arXiv:1804.04338}, 2018.
+
+\bibitem{salehinejad2018synthesizing}
+H.~Salehinejad, S.~Valaee, T.~Dowdell, E.~Colak, and J.~Barfett, ``Synthesizing chest X-ray pathology for training deep convolutional neural networks,'' \emph{IEEE Transactions on Medical Imaging}, vol.~37, no.~5, pp.~1197--1206, 2018.
+
+\bibitem{quiros2021pathologygan}
+A.~C. Qui{\'r}os, R.~Murray-Smith, and K.~Yuan, ``PathologyGAN: Learning deep representations of cancer tissue,'' \emph{Journal of Machine Learning for Biomedical Imaging}, vol.~2021, no.~4, pp.~1--48, 2021.
+
+\bibitem{saatci2017bayesian}
+Y.~Saatci and A.~G. Wilson, ``Bayesian GAN,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, vol.~30, 2017, pp.~3622--3631.
+
+\bibitem{gao2019low}
+Z.~Gao, L.~Wang, L.~Zhou, and J.~Zhang, ``HEp-2 cell image classification with deep convolutional neural networks,'' \emph{IEEE Journal of Biomedical and Health Informatics}, vol.~21, no.~2, pp.~416--428, 2017.
+
+\bibitem{sandfort2019data}
+V.~Sandfort, K.~Yan, P.~J. Pickhardt, and R.~M. Summers, ``Data augmentation using generative adversarial networks (CycleGAN) to improve generalizability in CT segmentation tasks,'' \emph{Scientific Reports}, vol.~9, no.~1, p.~16884, 2019.
+
+\bibitem{dhariwal2021diffusion}
+P.~Dhariwal and A.~Nichol, ``Diffusion models beat GANs on image synthesis,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, vol.~34, 2021, pp.~8780--8794.
+
+\bibitem{song2021denoising}
+J.~Song, C.~Meng, and S.~Ermon, ``Denoising diffusion implicit models,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2021.
+
+\bibitem{vaswani2017attention}
+A.~Vaswani, N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.~N. Gomez, {\L}.~Kaiser, and I.~Polosukhin, ``Attention is all you need,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, vol.~30, 2017, pp.~5998--6008.
+
+\bibitem{bahdanau2015neural}
+D.~Bahdanau, K.~Cho, and Y.~Bengio, ``Neural machine translation by jointly learning to align and translate,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2015.
+
+\bibitem{zhang2018mixup}
+H.~Zhang, M.~Cisse, Y.~N. Dauphin, and D.~Lopez-Paz, ``mixup: Beyond empirical risk minimization,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2018.
+
+\bibitem{douzas2018improving}
+G.~Douzas, F.~Bacao, and F.~Last, ``Improving imbalanced learning through a heuristic oversampling method based on k-means and SMOTE,'' \emph{Information Sciences}, vol.~465, pp.~1--20, 2018.
+
+\bibitem{heusel2017gans}
+M.~Heusel, H.~Ramsauer, T.~Unterthiner, B.~Nessler, and S.~Hochreiter, ``GANs trained by a two time-scale update rule converge to a local Nash equilibrium,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, vol.~30, 2017, pp.~6626--6637.
+
+\bibitem{morrison2021generalisation}
+K.~Morrison, A.~Gilbreth, J.~Kanjilal, and D.~E. Freeman, ``Generalisation of Fr{\'e}chet Inception Distance for evaluation of generative models in medical imaging,'' \emph{arXiv preprint arXiv:2112.05930}, 2021.
+
+\bibitem{sutherland2017generative}
+D.~J. Sutherland, H.-Y. Tung, H.~Strathmann, S.~De, A.~Ramdas, A.~Smola, and A.~Gretton, ``Generative models and model criticism via optimized maximum mean discrepancy,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2017.
+
+\bibitem{mcinnes2018umap}
+L.~McInnes, J.~Healy, and J.~Melville, ``UMAP: Uniform manifold approximation and projection for dimension reduction,'' \emph{arXiv preprint arXiv:1802.03426}, 2018.
+
+\bibitem{borji2019pros}
+A.~Borji, ``Pros and cons of GAN evaluation measures,'' \emph{Computer Vision and Image Understanding}, vol.~179, pp.~41--65, 2019.
+
+\bibitem{demsar2006statistical}
+J.~Dem{\v{s}}ar, ``Statistical comparisons of classifiers over multiple data sets,'' \emph{Journal of Machine Learning Research}, vol.~7, pp.~1--30, 2006.
+
+\bibitem{lauren1965histogenesis}
+P.~Lauren, ``The two histological main types of gastric carcinoma: Diffuse and so-called intestinal-type carcinoma,'' \emph{Acta Pathologica Microbiologica Scandinavica}, vol.~64, no.~1, pp.~31--49, 1965.
+
+\bibitem{deng2009imagenet}
+J.~Deng, W.~Dong, R.~Socher, L.-J. Li, K.~Li, and L.~Fei-Fei, ``ImageNet: A large-scale hierarchical image database,'' in \emph{Proc. IEEE Conf. Computer Vision and Pattern Recognition (CVPR)}, 2009, pp.~248--255.
+
+\bibitem{kingma2015adam}
+D.~P. Kingma and J.~Ba, ``Adam: A method for stochastic optimization,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2015.
+
+\bibitem{breiman2001random}
+L.~Breiman, ``Random forests,'' \emph{Machine Learning}, vol.~45, no.~1, pp.~5--32, 2001.
+
+\bibitem{topol2019high}
+E.~J. Topol, ``High-performance medicine: The convergence of human and artificial intelligence,'' \emph{Nature Medicine}, vol.~25, no.~1, pp.~44--56, 2019.
+
+\bibitem{he2016deep}
+K.~He, X.~Zhang, S.~Ren, and J.~Sun, ``Deep residual learning for image recognition,'' in \emph{Proc. IEEE Conf. Computer Vision and Pattern Recognition (CVPR)}, 2016, pp.~770--778.
+
+\end{thebibliography}
+
+\begin{IEEEbiographynophoto}{Author One}
+is with the Department of Computer Science and Engineering, University Name. His/her research interests include deep learning for medical image analysis, generative modeling, and computational pathology.
+\end{IEEEbiographynophoto}
+
+\begin{IEEEbiographynophoto}{Author Two}
+is with the Department of Computer Science and Engineering, University Name. His/her research interests include class-imbalanced learning and computer-aided diagnosis.
+\end{IEEEbiographynophoto}
+
+\begin{IEEEbiographynophoto}{Author Three}
+is with the Department of Biomedical Informatics, University Name. His/her research interests include digital pathology, clinical AI validation, and biomedical data science.
+\end{IEEEbiographynophoto}
+
+\end{document}

@@ -1,0 +1,32 @@
+# Large cache files
+cache/features.npy
+cache/features_gashissdb.npy
+cache/labels.npy
+cache/labels_gashissdb.npy
+cache/paths.npy
+cache/checkpoints/
+cache/checkpoints_vit/
+cache/test_checkpoints/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db

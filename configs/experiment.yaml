@@ -1,0 +1,38 @@
+seed: 42
+data:
+  real_data_path: "c:/Users/MUHAMMAD ATIF WAHEED/Downloads/hafsa/medicalwork/GasHisSDB/120"
+  breakhis_path: "BreaKHis_v1"
+  dataset_name: "gashissdb" # "gashissdb" or "breakhis"
+  img_size: 96
+  use_dummy: false   # MUST be false for headline results (Table 3). Use only true for smoke tests.
+
+training:
+  cv_folds: 5
+  batch_size: 512
+  device: "cuda"       # Change to "cuda" or "directml" if GPU is available
+  chunk_epochs: 10
+
+methods:
+  smote:
+    k_neighbors: 5
+  vae:
+    latent_dim: 128
+    epochs: 50
+    chunk_epochs: 10
+    lr: 1.0e-3
+  gan:
+    latent_dim: 100
+    epochs: 50
+    chunk_epochs: 10
+    lr: 2.0e-4
+  diffusion:
+    timesteps: 200
+    epochs: 50
+    chunk_epochs: 10
+    lr: 1.0e-4
+  fagg:                # Feature Attention-Guided Generator (novel contribution)
+    latent_dim: 256
+    noise_dim: 64
+    epochs: 50
+    chunk_epochs: 10
+    lr: 1.0e-3

@@ -1,0 +1,5 @@
+Variant,Dataset,F1_Mean,F1_Std,AUC_Mean,AUC_Std
+FAGG Full,gashissdb,0.9073,0.0014,0.9795,0.002
+FAGG w/o Attention,gashissdb,0.9077,0.0029,0.981,0.0014
+FAGG w/o Diversity,gashissdb,0.9093,0.0013,0.9799,0.0006
+FAGG w/o Noise,gashissdb,0.9102,0.0028,0.9807,0.0021

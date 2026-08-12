@@ -1,0 +1,6 @@
+Comparison,Wilcoxon_W,P-Value,Significant (p<0.05)
+FAGG vs Baseline,6.0,0.8125,False
+FAGG vs SMOTE,0.0,0.0625,False
+FAGG vs cVAE,6.0,0.8125,False
+FAGG vs cGAN,3.0,0.3125,False
+FAGG vs DDPM,3.0,0.3125,False

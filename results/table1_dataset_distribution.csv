@@ -1,0 +1,4 @@
+Database Split,Normal Patches,Abnormal Patches,Total Patches,Training Set (70%),Validation Set (10%),Test Set (20%)
+80×80 Database,33460,21200,54660,38262,5466,10932
+120×120 Database,40460,24801,65261,45682,6526,13053
+160×160 Database,24000,16000,40000,28000,4000,8000
